@@ -1,7 +1,7 @@
 === FILE: gradle.properties ===
 mod_id=collar
 maven_group=com.stasxp.collar
-mod_version=0.1.0
+mod_version=0.2.0
 minecraft_version=26.3
 java_version=25
 === FILE: src/main/resources/fabric.mod.json ===
@@ -34,9 +34,21 @@ java_version=25
 === FILE: src/main/java/com/stasxp/collar/CollarMod.java ===
 package com.stasxp.collar;
 
+import com.stasxp.collar.collar.CollarManager;
+import com.stasxp.collar.command.CollarCommand;
+import com.stasxp.collar.config.CollarConfig;
+import com.stasxp.collar.data.ModAttachments;
 import com.stasxp.collar.registry.ModItems;
 import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.fabric.api.event.player.UseEntityCallback;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.minecraft.resources.Identifier;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.player.Player;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -50,8 +62,570 @@ public class CollarMod implements ModInitializer {
 
     @Override
     public void onInitialize() {
+        CollarConfig.load();
         ModItems.register();
+        ModAttachments.register();
+
+        UseEntityCallback.EVENT.register((player, world, hand, entity, hitResult) -> {
+            if (hand != InteractionHand.MAIN_HAND) {
+                return InteractionResult.PASS;
+            }
+            if (!(entity instanceof Player targetPlayer)) {
+                return InteractionResult.PASS;
+            }
+            if (!player.getItemInHand(hand).is(ModItems.COLLAR)) {
+                return InteractionResult.PASS;
+            }
+            if (player.getUUID().equals(targetPlayer.getUUID())) {
+                return InteractionResult.PASS;
+            }
+
+            if (world.isClientSide()) {
+                return InteractionResult.SUCCESS;
+            }
+
+            if (player instanceof ServerPlayer serverOwner && targetPlayer instanceof ServerPlayer serverTarget) {
+                CollarManager.sendRequest(serverOwner, serverTarget);
+            }
+            return InteractionResult.SUCCESS;
+        });
+
+        CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> {
+            CollarCommand.register(dispatcher);
+        });
+
+        ServerTickEvents.END_SERVER_TICK.register(CollarManager::tick);
+
+        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
+            CollarManager.onPlayerDisconnect(handler.getPlayer());
+        });
+
         LOGGER.info("Collar & Leash initialized.");
+    }
+}
+=== FILE: src/main/java/com/stasxp/collar/config/CollarConfig.java ===
+package com.stasxp.collar.config;
+
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.stasxp.collar.CollarMod;
+import net.fabricmc.loader.api.FabricLoader;
+
+import java.io.IOException;
+import java.io.Reader;
+import java.io.Writer;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+public final class CollarConfig {
+    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+    private static final Path CONFIG_PATH = FabricLoader.getInstance().getConfigDir().resolve("collar.json");
+
+    private static CollarConfig instance = new CollarConfig();
+
+    public int requestTimeoutSeconds = 30;
+    public double maxLeashLength = 10.0;
+    public double pullStrength = 0.18;
+
+    private CollarConfig() {
+    }
+
+    public static CollarConfig get() {
+        return instance;
+    }
+
+    public static void load() {
+        if (Files.exists(CONFIG_PATH)) {
+            try (Reader reader = Files.newBufferedReader(CONFIG_PATH)) {
+                CollarConfig loaded = GSON.fromJson(reader, CollarConfig.class);
+                if (loaded != null) {
+                    loaded.sanitize();
+                    instance = loaded;
+                }
+            } catch (Exception e) {
+                CollarMod.LOGGER.error("Failed to load collar.json, using defaults.", e);
+            }
+        }
+        save();
+    }
+
+    public static void save() {
+        try {
+            Files.createDirectories(CONFIG_PATH.getParent());
+            try (Writer writer = Files.newBufferedWriter(CONFIG_PATH)) {
+                GSON.toJson(instance, writer);
+            }
+        } catch (IOException e) {
+            CollarMod.LOGGER.error("Failed to save collar.json.", e);
+        }
+    }
+
+    private void sanitize() {
+        if (requestTimeoutSeconds < 5) {
+            requestTimeoutSeconds = 5;
+        }
+        if (maxLeashLength < 3.0) {
+            maxLeashLength = 3.0;
+        }
+        if (pullStrength <= 0.0) {
+            pullStrength = 0.18;
+        }
+    }
+}
+=== FILE: src/main/java/com/stasxp/collar/data/CollarData.java ===
+package com.stasxp.collar.data;
+
+import com.mojang.serialization.Codec;
+import com.mojang.serialization.codecs.RecordCodecBuilder;
+import com.stasxp.collar.registry.ModItems;
+import net.minecraft.core.UUIDUtil;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.ComponentSerialization;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.component.DyedItemColor;
+
+import java.util.Optional;
+import java.util.UUID;
+
+public record CollarData(
+        boolean worn,
+        Optional<UUID> ownerUuid,
+        String ownerName,
+        Optional<DyedItemColor> dyedColor,
+        Optional<Component> customName
+) {
+    public static final Codec<CollarData> CODEC = RecordCodecBuilder.create(instance -> instance.group(
+            Codec.BOOL.optionalFieldOf("worn", false).forGetter(CollarData::worn),
+            UUIDUtil.CODEC.optionalFieldOf("owner_uuid").forGetter(CollarData::ownerUuid),
+            Codec.STRING.optionalFieldOf("owner_name", "").forGetter(CollarData::ownerName),
+            DyedItemColor.CODEC.optionalFieldOf("dyed_color").forGetter(CollarData::dyedColor),
+            ComponentSerialization.CODEC.optionalFieldOf("custom_name").forGetter(CollarData::customName)
+    ).apply(instance, CollarData::new));
+
+    public static CollarData empty() {
+        return new CollarData(false, Optional.empty(), "", Optional.empty(), Optional.empty());
+    }
+
+    public static CollarData fromItemStack(ItemStack stack, UUID ownerUuid, String ownerName) {
+        DyedItemColor color = stack.get(DataComponents.DYED_COLOR);
+        Component name = stack.get(DataComponents.CUSTOM_NAME);
+        return new CollarData(
+                true,
+                Optional.of(ownerUuid),
+                ownerName,
+                Optional.ofNullable(color),
+                Optional.ofNullable(name)
+        );
+    }
+
+    public boolean isWorn() {
+        return worn && ownerUuid.isPresent();
+    }
+
+    public boolean isOwnedBy(UUID uuid) {
+        return isWorn() && ownerUuid.get().equals(uuid);
+    }
+
+    public ItemStack toItemStack() {
+        ItemStack stack = new ItemStack(ModItems.COLLAR);
+        dyedColor.ifPresent(color -> stack.set(DataComponents.DYED_COLOR, color));
+        customName.ifPresent(name -> stack.set(DataComponents.CUSTOM_NAME, name));
+        return stack;
+    }
+}
+=== FILE: src/main/java/com/stasxp/collar/data/ModAttachments.java ===
+package com.stasxp.collar.data;
+
+import com.stasxp.collar.CollarMod;
+import net.fabricmc.fabric.api.attachment.v1.AttachmentRegistry;
+import net.fabricmc.fabric.api.attachment.v1.AttachmentType;
+import net.minecraft.world.entity.player.Player;
+
+public final class ModAttachments {
+    public static final AttachmentType<CollarData> COLLAR_DATA = AttachmentRegistry.create(
+            CollarMod.id("collar_data"),
+            builder -> builder
+                    .initializer(CollarData::empty)
+                    .persistent(CollarData.CODEC)
+                    .copyOnDeath()
+    );
+
+    private ModAttachments() {
+    }
+
+    public static void register() {
+        // Static initialization registers the attachment type.
+    }
+
+    public static CollarData getCollar(Player player) {
+        return player.getAttachedOrCreate(COLLAR_DATA);
+    }
+
+    public static void setCollar(Player player, CollarData data) {
+        player.setAttached(COLLAR_DATA, data);
+    }
+}
+=== FILE: src/main/java/com/stasxp/collar/collar/CollarManager.java ===
+package com.stasxp.collar.collar;
+
+import com.stasxp.collar.config.CollarConfig;
+import com.stasxp.collar.data.CollarData;
+import com.stasxp.collar.data.ModAttachments;
+import com.stasxp.collar.registry.ModItems;
+import net.minecraft.ChatFormatting;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.item.ItemStack;
+import org.jetbrains.annotations.Nullable;
+
+import java.util.Iterator;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+
+public final class CollarManager {
+    private static final Map<UUID, PendingRequest> PENDING_REQUESTS = new ConcurrentHashMap<>();
+
+    private record PendingRequest(UUID ownerUuid, String ownerName, long expiresAtMillis) {
+    }
+
+    private CollarManager() {
+    }
+
+    public static void sendRequest(ServerPlayer owner, ServerPlayer target) {
+        CollarData targetCollar = ModAttachments.getCollar(target);
+        if (targetCollar.isWorn()) {
+            owner.displayClientMessage(
+                    Component.translatable("message.collar.target_already_wearing", target.getDisplayName())
+                            .withStyle(ChatFormatting.RED),
+                    true
+            );
+            return;
+        }
+
+        long now = System.currentTimeMillis();
+        PendingRequest existing = PENDING_REQUESTS.get(target.getUUID());
+        if (existing != null && existing.expiresAtMillis() > now && !existing.ownerUuid().equals(owner.getUUID())) {
+            owner.displayClientMessage(
+                    Component.translatable("message.collar.target_busy", target.getDisplayName())
+                            .withStyle(ChatFormatting.YELLOW),
+                    true
+            );
+            return;
+        }
+
+        int timeoutSeconds = CollarConfig.get().requestTimeoutSeconds;
+        long expiresAt = now + timeoutSeconds * 1000L;
+        PENDING_REQUESTS.put(target.getUUID(), new PendingRequest(owner.getUUID(), owner.getScoreboardName(), expiresAt));
+
+        owner.level().playSound(null, owner.getX(), owner.getY(), owner.getZ(),
+                SoundEvents.EXPERIENCE_ORB_PICKUP, SoundSource.PLAYERS, 0.7F, 1.2F);
+        target.level().playSound(null, target.getX(), target.getY(), target.getZ(),
+                SoundEvents.EXPERIENCE_ORB_PICKUP, SoundSource.PLAYERS, 0.9F, 1.1F);
+
+        owner.displayClientMessage(
+                Component.translatable("message.collar.request_sent", target.getDisplayName(), timeoutSeconds)
+                        .withStyle(ChatFormatting.GREEN),
+                true
+        );
+        target.displayClientMessage(
+                Component.translatable("message.collar.request_received_actionbar", owner.getDisplayName(), timeoutSeconds)
+                        .withStyle(ChatFormatting.GOLD),
+                true
+        );
+        target.sendSystemMessage(
+                Component.translatable("message.collar.request_received_chat", owner.getDisplayName(), timeoutSeconds)
+                        .withStyle(ChatFormatting.GOLD)
+        );
+    }
+
+    public static void acceptRequest(ServerPlayer target) {
+        PendingRequest request = PENDING_REQUESTS.remove(target.getUUID());
+        if (request == null) {
+            target.displayClientMessage(
+                    Component.translatable("message.collar.no_pending_request").withStyle(ChatFormatting.RED),
+                    true
+            );
+            return;
+        }
+
+        if (System.currentTimeMillis() > request.expiresAtMillis()) {
+            target.displayClientMessage(
+                    Component.translatable("message.collar.request_expired").withStyle(ChatFormatting.RED),
+                    true
+            );
+            return;
+        }
+
+        if (ModAttachments.getCollar(target).isWorn()) {
+            target.displayClientMessage(
+                    Component.translatable("message.collar.already_wearing").withStyle(ChatFormatting.RED),
+                    true
+            );
+            return;
+        }
+
+        MinecraftServer server = target.level().getServer();
+        ServerPlayer owner = server.getPlayerList().getPlayer(request.ownerUuid());
+        if (owner == null) {
+            target.displayClientMessage(
+                    Component.translatable("message.collar.owner_offline").withStyle(ChatFormatting.RED),
+                    true
+            );
+            return;
+        }
+
+        ItemStack collarStack = findCollarStack(owner);
+        if (collarStack.isEmpty()) {
+            target.displayClientMessage(
+                    Component.translatable("message.collar.no_collar_item_target", owner.getDisplayName())
+                            .withStyle(ChatFormatting.RED),
+                    true
+            );
+            owner.displayClientMessage(
+                    Component.translatable("message.collar.no_collar_item_owner")
+                            .withStyle(ChatFormatting.RED),
+                    true
+            );
+            return;
+        }
+
+        CollarData newData = CollarData.fromItemStack(collarStack, owner.getUUID(), owner.getScoreboardName());
+        if (!owner.isCreative()) {
+            collarStack.shrink(1);
+        }
+
+        ModAttachments.setCollar(target, newData);
+
+        target.level().playSound(null, target.getX(), target.getY(), target.getZ(),
+                SoundEvents.LEASH_KNOT_PLACE, SoundSource.PLAYERS, 1.0F, 1.1F);
+        owner.level().playSound(null, owner.getX(), owner.getY(), owner.getZ(),
+                SoundEvents.LEASH_KNOT_PLACE, SoundSource.PLAYERS, 0.8F, 1.1F);
+
+        target.displayClientMessage(
+                Component.translatable("message.collar.equipped_target", owner.getDisplayName())
+                        .withStyle(ChatFormatting.GREEN),
+                true
+        );
+        owner.displayClientMessage(
+                Component.translatable("message.collar.equipped_owner", target.getDisplayName())
+                        .withStyle(ChatFormatting.GREEN),
+                true
+        );
+    }
+
+    public static void denyRequest(ServerPlayer target) {
+        PendingRequest request = PENDING_REQUESTS.remove(target.getUUID());
+        if (request == null || System.currentTimeMillis() > request.expiresAtMillis()) {
+            target.displayClientMessage(
+                    Component.translatable("message.collar.no_pending_request").withStyle(ChatFormatting.RED),
+                    true
+            );
+            return;
+        }
+
+        target.displayClientMessage(
+                Component.translatable("message.collar.denied_target").withStyle(ChatFormatting.YELLOW),
+                true
+        );
+
+        ServerPlayer owner = target.level().getServer().getPlayerList().getPlayer(request.ownerUuid());
+        if (owner != null) {
+            owner.displayClientMessage(
+                    Component.translatable("message.collar.denied_owner", target.getDisplayName())
+                            .withStyle(ChatFormatting.YELLOW),
+                    true
+            );
+        }
+    }
+
+    public static void removeCollar(ServerPlayer wearer) {
+        CollarData data = ModAttachments.getCollar(wearer);
+        if (!data.isWorn()) {
+            wearer.displayClientMessage(
+                    Component.translatable("message.collar.not_wearing").withStyle(ChatFormatting.RED),
+                    true
+            );
+            return;
+        }
+
+        ItemStack returnedCollar = data.toItemStack();
+        ModAttachments.setCollar(wearer, CollarData.empty());
+
+        if (!wearer.getInventory().add(returnedCollar)) {
+            wearer.drop(returnedCollar, false);
+        }
+
+        wearer.level().playSound(null, wearer.getX(), wearer.getY(), wearer.getZ(),
+                SoundEvents.LEASH_KNOT_BREAK, SoundSource.PLAYERS, 1.0F, 1.0F);
+
+        wearer.displayClientMessage(
+                Component.translatable("message.collar.removed_self").withStyle(ChatFormatting.GREEN),
+                true
+        );
+
+        data.ownerUuid().ifPresent(ownerUuid -> {
+            ServerPlayer owner = wearer.level().getServer().getPlayerList().getPlayer(ownerUuid);
+            if (owner != null) {
+                owner.displayClientMessage(
+                        Component.translatable("message.collar.removed_notify_owner", wearer.getDisplayName())
+                                .withStyle(ChatFormatting.YELLOW),
+                        true
+                );
+            }
+        });
+    }
+
+    public static void tick(MinecraftServer server) {
+        if (PENDING_REQUESTS.isEmpty()) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        Iterator> it = PENDING_REQUESTS.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<UUID, PendingRequest> entry = it.next();
+            PendingRequest req = entry.getValue();
+            if (now > req.expiresAtMillis()) {
+                it.remove();
+                ServerPlayer target = server.getPlayerList().getPlayer(entry.getKey());
+                if (target != null) {
+                    target.displayClientMessage(
+                            Component.translatable("message.collar.request_expired").withStyle(ChatFormatting.GRAY),
+                            true
+                    );
+                }
+                ServerPlayer owner = server.getPlayerList().getPlayer(req.ownerUuid());
+                if (owner != null && target != null) {
+                    owner.displayClientMessage(
+                            Component.translatable("message.collar.request_expired_owner", target.getDisplayName())
+                                    .withStyle(ChatFormatting.GRAY),
+                            true
+                    );
+                }
+            }
+        }
+    }
+
+    public static void onPlayerDisconnect(ServerPlayer player) {
+        PENDING_REQUESTS.remove(player.getUUID());
+    }
+
+    private static ItemStack findCollarStack(ServerPlayer owner) {
+        ItemStack mainHand = owner.getItemInHand(InteractionHand.MAIN_HAND);
+        if (mainHand.is(ModItems.COLLAR)) {
+            return mainHand;
+        }
+        ItemStack offHand = owner.getItemInHand(InteractionHand.OFF_HAND);
+        if (offHand.is(ModItems.COLLAR)) {
+            return offHand;
+        }
+        Inventory inv = owner.getInventory();
+        for (int i = 0; i < inv.getContainerSize(); i++) {
+            ItemStack stack = inv.getItem(i);
+            if (stack.is(ModItems.COLLAR)) {
+                return stack;
+            }
+        }
+        return ItemStack.EMPTY;
+    }
+
+    @Nullable
+    public static ServerPlayer getOnlineOwner(MinecraftServer server, CollarData data) {
+        return data.ownerUuid().map(server.getPlayerList()::getPlayer).orElse(null);
+    }
+}
+=== FILE: src/main/java/com/stasxp/collar/command/CollarCommand.java ===
+package com.stasxp.collar.command;
+
+import com.mojang.brigadier.CommandDispatcher;
+import com.stasxp.collar.collar.CollarManager;
+import com.stasxp.collar.data.CollarData;
+import com.stasxp.collar.data.ModAttachments;
+import net.minecraft.ChatFormatting;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.Commands;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerPlayer;
+
+import java.util.ArrayList;
+import java.util.List;
+
+public final class CollarCommand {
+    private CollarCommand() {
+    }
+
+    public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
+        dispatcher.register(Commands.literal("collar")
+                .then(Commands.literal("accept")
+                        .executes(ctx -> {
+                            ServerPlayer player = ctx.getSource().getPlayerOrException();
+                            CollarManager.acceptRequest(player);
+                            return 1;
+                        }))
+                .then(Commands.literal("deny")
+                        .executes(ctx -> {
+                            ServerPlayer player = ctx.getSource().getPlayerOrException();
+                            CollarManager.denyRequest(player);
+                            return 1;
+                        }))
+                .then(Commands.literal("off")
+                        .executes(ctx -> {
+                            ServerPlayer player = ctx.getSource().getPlayerOrException();
+                            CollarManager.removeCollar(player);
+                            return 1;
+                        }))
+                .then(Commands.literal("info")
+                        .executes(ctx -> {
+                            ServerPlayer player = ctx.getSource().getPlayerOrException();
+                            sendInfo(player);
+                            return 1;
+                        }))
+        );
+    }
+
+    private static void sendInfo(ServerPlayer player) {
+        CollarData wornData = ModAttachments.getCollar(player);
+        if (wornData.isWorn()) {
+            String ownerDisplay = wornData.ownerName().isEmpty()
+                    ? wornData.ownerUuid().map(Object::toString).orElse("?")
+                    : wornData.ownerName();
+            player.sendSystemMessage(
+                    Component.translatable("message.collar.info_wearing", ownerDisplay)
+                            .withStyle(ChatFormatting.AQUA)
+            );
+            wornData.customName().ifPresent(name -> player.sendSystemMessage(
+                    Component.translatable("message.collar.info_collar_name", name)
+                            .withStyle(ChatFormatting.GRAY)
+            ));
+        } else {
+            player.sendSystemMessage(
+                    Component.translatable("message.collar.info_not_wearing")
+                            .withStyle(ChatFormatting.GRAY)
+            );
+        }
+
+        List<String> ownedNames = new ArrayList<>();
+        for (ServerPlayer other : player.level().getServer().getPlayerList().getPlayers()) {
+            if (!other.getUUID().equals(player.getUUID())) {
+                CollarData otherCollar = ModAttachments.getCollar(other);
+                if (otherCollar.isOwnedBy(player.getUUID())) {
+                    ownedNames.add(other.getScoreboardName());
+                }
+            }
+        }
+
+        if (!ownedNames.isEmpty()) {
+            player.sendSystemMessage(
+                    Component.translatable("message.collar.info_owned_players", String.join(", ", ownedNames))
+                            .withStyle(ChatFormatting.GREEN)
+            );
+        }
     }
 }
 === FILE: src/main/java/com/stasxp/collar/registry/ModItems.java ===
@@ -144,12 +718,58 @@ public class CollarClient implements ClientModInitializer {
 === FILE: src/main/resources/assets/collar/lang/en_us.json ===
 {
   "item.collar.collar": "Player Collar",
-  "item.collar.player_leash": "Player Leash"
+  "item.collar.player_leash": "Player Leash",
+  "message.collar.request_sent": "Collar request sent to %s (%ss)",
+  "message.collar.request_received_actionbar": "%s wants to put a collar on you! Type /collar accept (%ss)",
+  "message.collar.request_received_chat": "[Collar] %s wants to put a collar on you. Type /collar accept to agree or /collar deny to decline (%ss).",
+  "message.collar.no_pending_request": "You have no active collar requests.",
+  "message.collar.request_expired": "The collar request has expired.",
+  "message.collar.request_expired_owner": "Collar request to %s expired.",
+  "message.collar.target_already_wearing": "%s is already wearing a collar.",
+  "message.collar.target_busy": "%s already has a pending collar request.",
+  "message.collar.already_wearing": "You are already wearing a collar.",
+  "message.collar.owner_offline": "The player who sent the request is offline.",
+  "message.collar.no_collar_item_target": "%s no longer has a collar item.",
+  "message.collar.no_collar_item_owner": "You no longer have a collar in your inventory.",
+  "message.collar.equipped_target": "%s put a collar on you. Use /collar off anytime to remove it.",
+  "message.collar.equipped_owner": "You put a collar on %s.",
+  "message.collar.denied_target": "You declined the collar request.",
+  "message.collar.denied_owner": "%s declined your collar request.",
+  "message.collar.not_wearing": "You are not wearing a collar.",
+  "message.collar.removed_self": "You took off your collar.",
+  "message.collar.removed_notify_owner": "%s took off their collar.",
+  "message.collar.info_wearing": "You are wearing a collar owned by %s. Use /collar off to remove it.",
+  "message.collar.info_collar_name": "Collar name: %s",
+  "message.collar.info_not_wearing": "You are not wearing a collar.",
+  "message.collar.info_owned_players": "Players wearing your collar: %s"
 }
 === FILE: src/main/resources/assets/collar/lang/ru_ru.json ===
 {
   "item.collar.collar": "Ошейник для игрока",
-  "item.collar.player_leash": "Поводок для игрока"
+  "item.collar.player_leash": "Поводок для игрока",
+  "message.collar.request_sent": "Запрос на надевание ошейника отправлен игроку %s (%s сек.)",
+  "message.collar.request_received_actionbar": "%s хочет надеть на вас ошейник! Введите /collar accept (%s сек.)",
+  "message.collar.request_received_chat": "[Ошейник] %s хочет надеть на вас ошейник. Введите /collar accept для согласия или /collar deny для отказа (%s сек.).",
+  "message.collar.no_pending_request": "У вас нет активных запросов на ошейник.",
+  "message.collar.request_expired": "Время запроса на ошейник истекло.",
+  "message.collar.request_expired_owner": "Запрос на ошейник для %s истёк.",
+  "message.collar.target_already_wearing": "%s уже носит ошейник.",
+  "message.collar.target_busy": "У игрока %s уже есть активный запрос на ошейник.",
+  "message.collar.already_wearing": "На вас уже надет ошейник.",
+  "message.collar.owner_offline": "Игрок, отправивший запрос, не в сети.",
+  "message.collar.no_collar_item_target": "У игрока %s больше нет ошейника в инвентаре.",
+  "message.collar.no_collar_item_owner": "У вас больше нет ошейника в инвентаре.",
+  "message.collar.equipped_target": "%s надел на вас ошейник. Снять его можно в любой момент: /collar off",
+  "message.collar.equipped_owner": "Вы надели ошейник на игрока %s.",
+  "message.collar.denied_target": "Вы отклонили запрос на ошейник.",
+  "message.collar.denied_owner": "%s отклонил ваш запрос на ошейник.",
+  "message.collar.not_wearing": "На вас не надет ошейник.",
+  "message.collar.removed_self": "Вы сняли ошейник.",
+  "message.collar.removed_notify_owner": "%s снял ваш ошейник.",
+  "message.collar.info_wearing": "На вас надет ошейник (владелец: %s). Снять: /collar off",
+  "message.collar.info_collar_name": "Название ошейника: %s",
+  "message.collar.info_not_wearing": "На вас не надет ошейник.",
+  "message.collar.info_owned_players": "Игроки в вашем ошейнике: %s"
 }
 === FILE: src/main/resources/data/collar/recipe/collar.json ===
 {
