@@ -1,0 +1,4 @@
+name: SelfTest
+version: '${version}'
+main: com.example.selftest.Main
+api-version: '1.21'

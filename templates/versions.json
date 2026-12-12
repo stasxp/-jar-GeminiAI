@@ -1,0 +1,17 @@
+{
+  "gradle": "9.8.0",
+  "fabric_loader": "0.20.1",
+  "fabric": {
+    "1.21.1":  {"fabric_api_version": "0.116.19+1.21.1", "yarn_mappings": "1.21.1+build.3"},
+    "1.21.4":  {"fabric_api_version": "0.119.4+1.21.4",  "yarn_mappings": "1.21.4+build.8"},
+    "1.21.11": {"fabric_api_version": "0.141.7+1.21.11", "yarn_mappings": "1.21.11+build.3"},
+    "26.1":    {"fabric_api_version": "0.145.1+26.1"},
+    "26.1.1":  {"fabric_api_version": "0.145.4+26.1.1"},
+    "26.1.2":  {"fabric_api_version": "0.155.4+26.1.2"},
+    "26.2":    {"fabric_api_version": "0.161.1+26.2"},
+    "26.3":    {"fabric_api_version": "0.169.0+26.3"},
+    "26.4":    {"fabric_api_version": "0.169.3+26.4"}
+  },
+  "data_pack_formats": [26, 41, 48, 57, 61, 71, 80, 81, 88, 94, 101, 107, 121, 129],
+  "resource_pack_formats": [22, 32, 34, 42, 46, 55, 63, 64, 69, 75, 84, 88, 97, 104]
+}
