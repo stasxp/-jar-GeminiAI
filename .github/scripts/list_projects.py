@@ -6,7 +6,10 @@ from pathlib import Path
 
 
 def children(folder):
-    return sorted(p.as_posix() for p in Path(folder).glob("*") if p.is_dir())
+    # Проект — это папка <имя>/ или один файл <имя>.txt
+    root = Path(folder)
+    names = {p.name for p in root.glob("*") if p.is_dir()} | {p.stem for p in root.glob("*.txt") if p.is_file()}
+    return sorted(f"{folder}/{n}" for n in names)
 
 
 def changed_files(before):
@@ -20,14 +23,22 @@ def select(event, manual, selftest, changed):
     if event == "workflow_dispatch":
         if selftest:
             return children("tests")
-        return [manual.rstrip("/")] if manual else children("projects")
+        return [manual.rstrip("/").removesuffix(".txt")] if manual else children("projects")
     if changed is None:
         return children("projects") + children("tests")
     picked = []
     if any(f.startswith((".github/", "templates/", "tests/")) for f in changed):
         picked += children("tests")
-    names = sorted({f.split("/")[1] for f in changed if f.startswith("projects/") and f.count("/") >= 2})
-    picked += [f"projects/{n}" for n in names if Path("projects", n).is_dir()]
+    names = set()
+    for f in changed:
+        parts = f.split("/")
+        if parts[0] != "projects" or len(parts) < 2:
+            continue
+        if len(parts) > 2:
+            names.add(parts[1])
+        elif parts[1].endswith(".txt"):
+            names.add(parts[1][:-4])
+    picked += [p for p in children("projects") if p.split("/")[1] in names]
     stray = [f for f in changed if f.startswith(("src/", "assets/", "data/")) or f in ("pack.mcmeta", "gradle.properties")]
     if stray:
         print(f"::warning::Файлы загружены в корень, а не в projects/<имя>/ и не собираются: {stray[:5]}")
