@@ -73,6 +73,56 @@ def resolve_neo(wanted):
     return version
 
 
+BINARY = {".png", ".ogg", ".nbt", ".jar", ".ttf", ".otf"}
+
+
+def unpack_bundle(bundle, project):
+    """projects/<имя>.txt -> projects/<имя>/. Текст берётся только из файла, картинки и звуки можно держать в папке."""
+    files, name, lines, ended = {}, None, [], False
+
+    def flush():
+        if name is None:
+            return
+        body = lines[:]
+        while body and not body[-1].strip():
+            body.pop()
+        while body and not body[0].strip():
+            body.pop(0)
+        if len(body) > 1 and body[0].startswith("```") and body[-1].strip() == "```":
+            body = body[1:-1]
+        files[name] = "\n".join(body) + "\n"
+
+    for line in bundle.read_text(encoding="utf-8-sig").splitlines():
+        start = re.match(r"^=== FILE: (.+?) ===\s*$", line)
+        if start:
+            flush()
+            name, lines = start.group(1).strip().strip("`").replace("\\", "/"), []
+            name = re.sub(rf"^(projects/)?{re.escape(project.name)}/", "", name)
+            if name.startswith("/") or ".." in name.split("/") or ":" in name:
+                fail(f"{bundle.name}: недопустимый путь {name}")
+            if name in files:
+                fail(f"{bundle.name}: файл {name} указан дважды")
+        elif re.match(r"^=== END ===\s*$", line):
+            flush()
+            name, ended = None, True
+            break
+        else:
+            lines.append(line)
+    if not ended:
+        fail(f"{bundle.name}: нет строки '=== END ===' в конце. Ответ скопирован не полностью или Gemini его оборвал")
+    if not files:
+        fail(f"{bundle.name}: не найдено ни одной строки '=== FILE: путь ==='")
+    if project.is_dir():
+        for old in project.rglob("*"):
+            if old.is_file() and old.suffix not in BINARY:
+                old.unlink()
+    for path, text in files.items():
+        target = project / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+    print(f"Распаковано файлов из {bundle.name}: {len(files)}")
+
+
 def detect_kind(project):
     res = project / "src/main/resources"
     if (res / "fabric.mod.json").is_file():
@@ -122,6 +172,9 @@ def check_sources(project, kind):
 
 def main(project_arg):
     project = (ROOT / project_arg).resolve()
+    bundle = project.parent / f"{project.name}.txt"
+    if bundle.is_file():
+        unpack_bundle(bundle, project)
     if not project.is_dir():
         fail(f"Нет папки {project_arg}")
     kind = detect_kind(project)
