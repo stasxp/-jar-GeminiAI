@@ -1,120 +1,161 @@
+"""Проверяет datapack / resource pack и собирает .zip. Команды .mcfunction и содержимое рецептов НЕ проверяются."""
 import hashlib
 import json
 import os
 import re
+import struct
 import sys
 import zipfile
 from pathlib import Path
 
-VALID_PATH_RE = re.compile(r"^[a-z0-9/._-]+$")
+ROOT = Path(__file__).resolve().parents[2]
+VERSIONS = json.loads((ROOT / "templates/versions.json").read_text(encoding="utf-8"))
+VALID_PATH = re.compile(r"^[a-z0-9/._-]+$")
+SKIP = {"template.txt", "gradle.properties", "README.md", "Thumbs.db"}
+errors = []
 
 
-def fail(msg: str) -> None:
-    print(f"::error::{msg}")
-    sys.exit(1)
+def error(msg):
+    errors.append(msg)
 
 
-def main() -> None:
-    if len(sys.argv) < 3:
-        fail("Использование: validate_pack.py <project_dir> <output_dir>")
+def major(value):
+    if isinstance(value, list) and value and isinstance(value[0], int):
+        return value[0]
+    return int(value) if isinstance(value, (int, float)) else None
 
-    project_dir = Path(sys.argv[1]).resolve()
-    output_dir = Path(sys.argv[2]).resolve()
 
-    mcmeta_path = project_dir / "pack.mcmeta"
-    if not mcmeta_path.is_file():
-        fail(f"Не найден pack.mcmeta в {project_dir}")
+def split_id(ref):
+    return ref.split(":", 1) if ":" in ref else ("minecraft", ref)
 
-    try:
-        mcmeta = json.loads(mcmeta_path.read_text(encoding="utf-8"))
-        if "pack" not in mcmeta or not isinstance(mcmeta["pack"], dict):
-            fail("В pack.mcmeta отсутствует объект 'pack'")
-    except Exception as exc:
-        fail(f"Ошибка синтаксиса в pack.mcmeta: {exc}")
 
-    # 1. Проверка путей и валидности всех JSON
-    for root, dirs, files in os.walk(project_dir):
-        dirs[:] = [d for d in dirs if not d.startswith(".")]
-        for fname in files:
-            if fname.startswith("."):
-                continue
-            full_path = Path(root) / fname
-            rel_path = full_path.relative_to(project_dir).as_posix()
+def check_mcmeta(project, mcmeta):
+    pack = mcmeta.get("pack") if isinstance(mcmeta, dict) else None
+    if not isinstance(pack, dict):
+        return error("pack.mcmeta: нет объекта 'pack'")
+    if "description" not in pack:
+        error("pack.mcmeta: нет description")
+    kinds = [k for k, folder in (("data", "data"), ("resource", "assets")) if (project / folder).is_dir()]
+    if len(kinds) != 1:
+        return error("В паке должна быть ровно одна из папок: data/ (датапак) или assets/ (ресурспак)")
+    kind = kinds[0]
+    known = VERSIONS[f"{kind}_pack_formats"]
+    threshold = 82 if kind == "data" else 65
+    low, high, legacy = major(pack.get("min_format")), major(pack.get("max_format")), major(pack.get("pack_format"))
+    if low is None and high is None:
+        if legacy is None:
+            return error("pack.mcmeta: нет pack_format или min_format/max_format")
+        if legacy >= threshold:
+            error(f"pack.mcmeta: для формата {legacy} нужны min_format и max_format")
+        low = high = legacy
+    elif low is None or high is None:
+        return error("pack.mcmeta: min_format и max_format указываются вместе")
+    if low > high:
+        error("pack.mcmeta: min_format больше max_format")
+    if high >= threshold and "supported_formats" in pack:
+        error(f"pack.mcmeta: supported_formats запрещён для формата >= {threshold}")
+    if not any(low <= f <= high for f in known):
+        error(f"pack.mcmeta: формат {low}..{high} не подходит ни одной известной версии для {kind} pack "
+              "(перепутаны датапак/ресурспак? Новые версии добавляются в templates/versions.json)")
+    if kind == "data" and low >= 48:
+        for old in ("functions", "recipes", "loot_tables", "advancements", "predicates", "structures",
+                    "item_modifiers", "tags/functions", "tags/blocks", "tags/items"):
+            for bad in (project / "data").glob(f"*/{old}"):
+                error(f"{bad.relative_to(project)}: с 1.21 папка называется в единственном числе")
 
-            if rel_path.startswith(("assets/", "data/")) and not VALID_PATH_RE.match(rel_path):
-                fail(f"Недопустимые символы в пути (нужен строгий lowercase): {rel_path}")
 
-            if fname.endswith((".json", ".mcmeta")):
-                try:
-                    json.loads(full_path.read_text(encoding="utf-8"))
-                except Exception as exc:
-                    fail(f"Невалидный JSON в {rel_path}: {exc}")
+def check_png(path, project):
+    head = path.read_bytes()[:24]
+    if len(head) < 24 or head[:8] != b"\x89PNG\r\n\x1a\n" or head[12:16] != b"IHDR":
+        return error(f"{path.relative_to(project)}: это не PNG")
+    width, height = struct.unpack(">II", head[16:24])
+    if path.name == "pack.png" and width != height:
+        error(f"pack.png должен быть квадратным, сейчас {width}x{height}")
 
-    # 2. Проверка шрифтов (ascent <= height и существование PNG)
-    assets_dir = project_dir / "assets"
-    if assets_dir.is_dir():
-        for font_file in assets_dir.glob("*/font/*.json"):
-            data = json.loads(font_file.read_text(encoding="utf-8"))
-            for idx, provider in enumerate(data.get("providers", [])):
-                if provider.get("type") == "bitmap":
-                    ascent = provider.get("ascent")
-                    height = provider.get("height", 8)
-                    if ascent is None or ascent > height:
-                        fail(
-                            f"{font_file.relative_to(project_dir)}: провайдер #{idx} нарушает правило ascent ({ascent}) <= height ({height})"
-                        )
-                    tex_ref = provider.get("file", "")
-                    if ":" in tex_ref:
-                        ns, sub = tex_ref.split(":", 1)
-                    else:
-                        ns, sub = "minecraft", tex_ref
-                    tex_path = assets_dir / ns / "textures" / sub
-                    if not tex_path.is_file():
-                        fail(
-                            f"{font_file.relative_to(project_dir)}: не найдена текстура {tex_ref} (ожидался файл assets/{ns}/textures/{sub})"
-                        )
 
-        # 3. Проверка ссылок в Item Model Definitions (1.21.4+)
-        for item_def in assets_dir.glob("*/items/*.json"):
-            data = json.loads(item_def.read_text(encoding="utf-8"))
-            model_obj = data.get("model", {})
-            if isinstance(model_obj, dict) and model_obj.get("type") == "minecraft:model":
-                model_ref = model_obj.get("model", "")
-                if ":" in model_ref:
-                    ns, sub = model_ref.split(":", 1)
-                    if ns != "minecraft":
-                        target_model = assets_dir / ns / "models" / f"{sub}.json"
-                        if not target_model.is_file():
-                            fail(
-                                f"{item_def.relative_to(project_dir)}: модель {model_ref} не найдена по пути assets/{ns}/models/{sub}.json"
-                            )
+def walk_models(node):
+    if isinstance(node, dict):
+        if node.get("type") in ("minecraft:model", "model") and isinstance(node.get("model"), str):
+            yield node["model"]
+        for value in node.values():
+            yield from walk_models(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from walk_models(value)
 
-    # 4. Упаковка в .zip (pack.mcmeta строго в корне архива)
-    pack_name = project_dir.name if project_dir.name not in ("", ".") else "minecraft_pack"
-    zip_path = output_dir / f"{pack_name}.zip"
 
-    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for root, dirs, files in os.walk(project_dir):
-            dirs[:] = [d for d in dirs if not d.startswith(".")]
-            for fname in sorted(files):
-                if fname.startswith("."):
+def check_assets(project, parsed):
+    assets = project / "assets"
+    for path, data in parsed.items():
+        parts = path.relative_to(project).parts
+        if len(parts) < 4 or parts[0] != "assets" or not isinstance(data, dict):
+            continue
+        rel = path.relative_to(project).as_posix()
+        folder = parts[2]
+        if folder == "font":
+            for i, p in enumerate(data.get("providers", [])):
+                if p.get("type") != "bitmap":
                     continue
-                full_path = Path(root) / fname
-                arcname = full_path.relative_to(project_dir).as_posix()
-                zf.write(full_path, arcname)
+                ascent, height = p.get("ascent"), p.get("height", 8)
+                if ascent is None or ascent > height:
+                    error(f"{rel}: провайдер #{i}: ascent ({ascent}) должен быть <= height ({height})")
+                ns, sub = split_id(p.get("file", ""))
+                if ns != "minecraft" and not (assets / ns / "textures" / sub).is_file():
+                    error(f"{rel}: нет текстуры assets/{ns}/textures/{sub}")
+        elif folder == "items":
+            for ref in walk_models(data):
+                ns, sub = split_id(ref)
+                if ns != "minecraft" and not (assets / ns / "models" / f"{sub}.json").is_file():
+                    error(f"{rel}: нет модели assets/{ns}/models/{sub}.json")
+        elif folder == "models":
+            for ref in data.get("textures", {}).values():
+                if isinstance(ref, str) and not ref.startswith("#"):
+                    ns, sub = split_id(ref)
+                    if ns != "minecraft" and not (assets / ns / "textures" / f"{sub}.png").is_file():
+                        error(f"{rel}: нет текстуры assets/{ns}/textures/{sub}.png")
 
-    sha1 = hashlib.sha1(zip_path.read_bytes()).hexdigest()
-    print(f"Успешно собран архив: {zip_path.name}")
-    print(f"SHA-1: {sha1}")
 
-    summary_file = os.environ.get("GITHUB_STEP_SUMMARY")
-    if summary_file:
-        with open(summary_file, "a", encoding="utf-8") as sf:
-            sf.write(f"### Сборка пака `{zip_path.name}` завершена\n\n")
-            sf.write(f"| Параметр | Значение |\n| :--- | :--- |\n")
-            sf.write(f"| Файл | `{zip_path.name}` |\n")
-            sf.write(f"| Размер | `{zip_path.stat().st_size}` байт |\n")
-            sf.write(f"| **SHA-1** (`resource-pack-sha1`) | `{sha1}` |\n")
+def main():
+    project, output = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
+    files = sorted(p for p in project.rglob("*") if p.is_file() and p.name not in SKIP
+                   and not any(part.startswith(".") for part in p.relative_to(project).parts))
+    parsed = {}
+    for path in files:
+        rel = path.relative_to(project).as_posix()
+        if rel.startswith(("assets/", "data/")) and not VALID_PATH.match(rel):
+            error(f"{rel}: только строчные латинские буквы, цифры, . _ -")
+        if path.suffix in (".json", ".mcmeta"):
+            try:
+                parsed[path] = json.loads(path.read_text(encoding="utf-8"))
+            except Exception as exc:
+                error(f"{rel}: невалидный JSON: {exc}")
+        elif path.suffix == ".png":
+            check_png(path, project)
+    mcmeta = project / "pack.mcmeta"
+    if mcmeta in parsed:
+        check_mcmeta(project, parsed[mcmeta])
+    elif not mcmeta.is_file():
+        error("Нет pack.mcmeta в корне пака")
+    check_assets(project, parsed)
+
+    if errors:
+        for msg in errors:
+            print(f"::error::{msg}")
+        sys.exit(1)
+
+    output.mkdir(parents=True, exist_ok=True)
+    archive = output / f"{project.name}.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        for path in files:
+            # Фиксированная дата: одинаковые файлы дают одинаковый SHA-1.
+            info = zipfile.ZipInfo(path.relative_to(project).as_posix(), (1980, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            zf.writestr(info, path.read_bytes())
+    sha1 = hashlib.sha1(archive.read_bytes()).hexdigest()
+    print(f"{archive.name}\nSHA-1: {sha1}")
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
+            fh.write(f"`{archive.name}` — resource-pack-sha1: `{sha1}`\n")
 
 
 if __name__ == "__main__":
