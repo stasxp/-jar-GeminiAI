@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import sys
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -45,6 +46,31 @@ def neo_version_for(mc_string):
     if len(parts) == 2:  # 26.3 -> 26.3.0.+
         parts.append("0")
     return ".".join(parts) + ".+"
+
+
+NEOFORGE_METADATA = "https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml"
+
+
+def pick_neo(wanted, available):
+    """'26.3.0.+' -> самая новая точная версия; стабильная важнее beta."""
+    found = [v for v in available if v.startswith(wanted[:-1]) and "+" not in v]
+    stable = [v for v in found if "-" not in v]
+    if not found:
+        return None
+    return max(stable or found, key=lambda v: [int(n) for n in re.findall(r"\d+", v)])
+
+
+def resolve_neo(wanted):
+    # ModDevGradle не умеет версии с "+", поэтому берём точную из Maven NeoForge.
+    try:
+        with urllib.request.urlopen(NEOFORGE_METADATA, timeout=30) as response:
+            xml = response.read().decode()
+    except OSError as exc:
+        fail(f"Не удалось получить список версий NeoForge: {exc}. Укажи точный neo_version в gradle.properties")
+    version = pick_neo(wanted, re.findall(r"<version>([^<]+)</version>", xml))
+    if not version:
+        fail(f"NeoForge {wanted} не найден: для этой версии Minecraft его ещё нет?")
+    return version
 
 
 def detect_kind(project):
@@ -133,6 +159,9 @@ def main(project_arg):
             if kind == "neoforge":
                 defaults["neo_version"] = neo_version_for(version)
             merged = {**defaults, **props}
+            if kind == "neoforge" and merged["neo_version"].endswith("+"):
+                merged["neo_version"] = resolve_neo(merged["neo_version"])
+                print(f"NeoForge {merged['neo_version']}")
             (project / "gradle.properties").write_text(
                 "".join(f"{k}={v}\n" for k, v in merged.items()), encoding="utf-8")
             for source in (ROOT / "templates" / template).iterdir():
