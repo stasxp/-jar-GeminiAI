@@ -279,12 +279,12 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
+import net.minecraft.util.Prediction;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.ItemStack;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.Iterator;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -301,22 +301,18 @@ public final class CollarManager {
     public static void sendRequest(ServerPlayer owner, ServerPlayer target) {
         CollarData targetCollar = ModAttachments.getCollar(target);
         if (targetCollar.isWorn()) {
-            owner.displayClientMessage(
+            owner.sendOverlayMessage(
                     Component.translatable("message.collar.target_already_wearing", target.getDisplayName())
-                            .withStyle(ChatFormatting.RED),
-                    true
-            );
+                            .withStyle(ChatFormatting.RED));
             return;
         }
 
         long now = System.currentTimeMillis();
         PendingRequest existing = PENDING_REQUESTS.get(target.getUUID());
         if (existing != null && existing.expiresAtMillis() > now && !existing.ownerUuid().equals(owner.getUUID())) {
-            owner.displayClientMessage(
+            owner.sendOverlayMessage(
                     Component.translatable("message.collar.target_busy", target.getDisplayName())
-                            .withStyle(ChatFormatting.YELLOW),
-                    true
-            );
+                            .withStyle(ChatFormatting.YELLOW));
             return;
         }
 
@@ -329,16 +325,12 @@ public final class CollarManager {
         target.level().playSound(null, target.getX(), target.getY(), target.getZ(),
                 SoundEvents.EXPERIENCE_ORB_PICKUP, SoundSource.PLAYERS, 0.9F, 1.1F);
 
-        owner.displayClientMessage(
+        owner.sendOverlayMessage(
                 Component.translatable("message.collar.request_sent", target.getDisplayName(), timeoutSeconds)
-                        .withStyle(ChatFormatting.GREEN),
-                true
-        );
-        target.displayClientMessage(
+                        .withStyle(ChatFormatting.GREEN));
+        target.sendOverlayMessage(
                 Component.translatable("message.collar.request_received_actionbar", owner.getDisplayName(), timeoutSeconds)
-                        .withStyle(ChatFormatting.GOLD),
-                true
-        );
+                        .withStyle(ChatFormatting.GOLD));
         target.sendSystemMessage(
                 Component.translatable("message.collar.request_received_chat", owner.getDisplayName(), timeoutSeconds)
                         .withStyle(ChatFormatting.GOLD)
@@ -348,51 +340,39 @@ public final class CollarManager {
     public static void acceptRequest(ServerPlayer target) {
         PendingRequest request = PENDING_REQUESTS.remove(target.getUUID());
         if (request == null) {
-            target.displayClientMessage(
-                    Component.translatable("message.collar.no_pending_request").withStyle(ChatFormatting.RED),
-                    true
-            );
+            target.sendOverlayMessage(
+                    Component.translatable("message.collar.no_pending_request").withStyle(ChatFormatting.RED));
             return;
         }
 
         if (System.currentTimeMillis() > request.expiresAtMillis()) {
-            target.displayClientMessage(
-                    Component.translatable("message.collar.request_expired").withStyle(ChatFormatting.RED),
-                    true
-            );
+            target.sendOverlayMessage(
+                    Component.translatable("message.collar.request_expired").withStyle(ChatFormatting.RED));
             return;
         }
 
         if (ModAttachments.getCollar(target).isWorn()) {
-            target.displayClientMessage(
-                    Component.translatable("message.collar.already_wearing").withStyle(ChatFormatting.RED),
-                    true
-            );
+            target.sendOverlayMessage(
+                    Component.translatable("message.collar.already_wearing").withStyle(ChatFormatting.RED));
             return;
         }
 
         MinecraftServer server = target.level().getServer();
         ServerPlayer owner = server.getPlayerList().getPlayer(request.ownerUuid());
         if (owner == null) {
-            target.displayClientMessage(
-                    Component.translatable("message.collar.owner_offline").withStyle(ChatFormatting.RED),
-                    true
-            );
+            target.sendOverlayMessage(
+                    Component.translatable("message.collar.owner_offline").withStyle(ChatFormatting.RED));
             return;
         }
 
         ItemStack collarStack = findCollarStack(owner);
         if (collarStack.isEmpty()) {
-            target.displayClientMessage(
+            target.sendOverlayMessage(
                     Component.translatable("message.collar.no_collar_item_target", owner.getDisplayName())
-                            .withStyle(ChatFormatting.RED),
-                    true
-            );
-            owner.displayClientMessage(
+                            .withStyle(ChatFormatting.RED));
+            owner.sendOverlayMessage(
                     Component.translatable("message.collar.no_collar_item_owner")
-                            .withStyle(ChatFormatting.RED),
-                    true
-            );
+                            .withStyle(ChatFormatting.RED));
             return;
         }
 
@@ -404,80 +384,62 @@ public final class CollarManager {
         ModAttachments.setCollar(target, newData);
 
         target.level().playSound(null, target.getX(), target.getY(), target.getZ(),
-                SoundEvents.LEASH_KNOT_PLACE, SoundSource.PLAYERS, 1.0F, 1.1F);
+                SoundEvents.LEAD_TIED, SoundSource.PLAYERS, 1.0F, 1.1F);
         owner.level().playSound(null, owner.getX(), owner.getY(), owner.getZ(),
-                SoundEvents.LEASH_KNOT_PLACE, SoundSource.PLAYERS, 0.8F, 1.1F);
+                SoundEvents.LEAD_TIED, SoundSource.PLAYERS, 0.8F, 1.1F);
 
-        target.displayClientMessage(
+        target.sendOverlayMessage(
                 Component.translatable("message.collar.equipped_target", owner.getDisplayName())
-                        .withStyle(ChatFormatting.GREEN),
-                true
-        );
-        owner.displayClientMessage(
+                        .withStyle(ChatFormatting.GREEN));
+        owner.sendOverlayMessage(
                 Component.translatable("message.collar.equipped_owner", target.getDisplayName())
-                        .withStyle(ChatFormatting.GREEN),
-                true
-        );
+                        .withStyle(ChatFormatting.GREEN));
     }
 
     public static void denyRequest(ServerPlayer target) {
         PendingRequest request = PENDING_REQUESTS.remove(target.getUUID());
         if (request == null || System.currentTimeMillis() > request.expiresAtMillis()) {
-            target.displayClientMessage(
-                    Component.translatable("message.collar.no_pending_request").withStyle(ChatFormatting.RED),
-                    true
-            );
+            target.sendOverlayMessage(
+                    Component.translatable("message.collar.no_pending_request").withStyle(ChatFormatting.RED));
             return;
         }
 
-        target.displayClientMessage(
-                Component.translatable("message.collar.denied_target").withStyle(ChatFormatting.YELLOW),
-                true
-        );
+        target.sendOverlayMessage(
+                Component.translatable("message.collar.denied_target").withStyle(ChatFormatting.YELLOW));
 
         ServerPlayer owner = target.level().getServer().getPlayerList().getPlayer(request.ownerUuid());
         if (owner != null) {
-            owner.displayClientMessage(
+            owner.sendOverlayMessage(
                     Component.translatable("message.collar.denied_owner", target.getDisplayName())
-                            .withStyle(ChatFormatting.YELLOW),
-                    true
-            );
+                            .withStyle(ChatFormatting.YELLOW));
         }
     }
 
     public static void removeCollar(ServerPlayer wearer) {
         CollarData data = ModAttachments.getCollar(wearer);
         if (!data.isWorn()) {
-            wearer.displayClientMessage(
-                    Component.translatable("message.collar.not_wearing").withStyle(ChatFormatting.RED),
-                    true
-            );
+            wearer.sendOverlayMessage(
+                    Component.translatable("message.collar.not_wearing").withStyle(ChatFormatting.RED));
             return;
         }
 
         ItemStack returnedCollar = data.toItemStack();
         ModAttachments.setCollar(wearer, CollarData.empty());
 
-        if (!wearer.getInventory().add(returnedCollar)) {
-            wearer.drop(returnedCollar, false);
-        }
+        wearer.getInventory().placeItemBackInInventory(returnedCollar, Prediction.SERVER_ONLY);
 
         wearer.level().playSound(null, wearer.getX(), wearer.getY(), wearer.getZ(),
-                SoundEvents.LEASH_KNOT_BREAK, SoundSource.PLAYERS, 1.0F, 1.0F);
+                SoundEvents.LEAD_BREAK, SoundSource.PLAYERS, 1.0F, 1.0F);
 
-        wearer.displayClientMessage(
-                Component.translatable("message.collar.removed_self").withStyle(ChatFormatting.GREEN),
-                true
-        );
+        wearer.sendOverlayMessage(
+                Component.translatable("message.collar.removed_self").withStyle(ChatFormatting.GREEN));
 
         data.ownerUuid().ifPresent(ownerUuid -> {
             ServerPlayer owner = wearer.level().getServer().getPlayerList().getPlayer(ownerUuid);
             if (owner != null) {
-                owner.displayClientMessage(
+                owner.sendOverlayMessage(
                         Component.translatable("message.collar.removed_notify_owner", wearer.getDisplayName())
-                                .withStyle(ChatFormatting.YELLOW),
-                        true
-                );
+                                .withStyle(ChatFormatting.YELLOW));
             }
         });
     }
@@ -487,29 +449,23 @@ public final class CollarManager {
             return;
         }
         long now = System.currentTimeMillis();
-        Iterator> it = PENDING_REQUESTS.entrySet().iterator();
-        while (it.hasNext()) {
-            Map.Entry<UUID, PendingRequest> entry = it.next();
-            PendingRequest req = entry.getValue();
-            if (now > req.expiresAtMillis()) {
-                it.remove();
-                ServerPlayer target = server.getPlayerList().getPlayer(entry.getKey());
-                if (target != null) {
-                    target.displayClientMessage(
-                            Component.translatable("message.collar.request_expired").withStyle(ChatFormatting.GRAY),
-                            true
-                    );
-                }
-                ServerPlayer owner = server.getPlayerList().getPlayer(req.ownerUuid());
-                if (owner != null && target != null) {
-                    owner.displayClientMessage(
-                            Component.translatable("message.collar.request_expired_owner", target.getDisplayName())
-                                    .withStyle(ChatFormatting.GRAY),
-                            true
-                    );
-                }
+        PENDING_REQUESTS.forEach((targetId, req) -> {
+            if (now <= req.expiresAtMillis() || !PENDING_REQUESTS.remove(targetId, req)) {
+                return;
             }
-        }
+            ServerPlayer target = server.getPlayerList().getPlayer(targetId);
+            if (target == null) {
+                return;
+            }
+            target.sendOverlayMessage(
+                    Component.translatable("message.collar.request_expired").withStyle(ChatFormatting.GRAY));
+            ServerPlayer owner = server.getPlayerList().getPlayer(req.ownerUuid());
+            if (owner != null) {
+                owner.sendOverlayMessage(
+                        Component.translatable("message.collar.request_expired_owner", target.getDisplayName())
+                                .withStyle(ChatFormatting.GRAY));
+            }
+        });
     }
 
     public static void onPlayerDisconnect(ServerPlayer player) {
