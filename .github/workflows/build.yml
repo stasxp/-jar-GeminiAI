@@ -1,0 +1,251 @@
+name: Build Minecraft Project (JAR / ZIP)
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths-ignore:
+      - '.github/**'
+      - 'templates/**'
+      - 'README.md'
+      - 'projects/.gitkeep'
+  workflow_dispatch:
+    inputs:
+      project_dir:
+        description: 'Папка проекта (например: projects/speed-ring). Пусто = автопоиск'
+        required: false
+        default: ''
+        type: string
+      template:
+        description: 'Шаблон сборки (auto = определить по файлам проекта)'
+        required: true
+        default: 'auto'
+        type: choice
+        options:
+          - 'auto'
+          - 'none'
+          - 'paper'
+          - 'fabric-1.21.4'
+          - 'fabric-26.3'
+          - 'neoforge'
+      java_version:
+        description: 'Версия Java (auto = определить автоматически)'
+        required: true
+        default: 'auto'
+        type: choice
+        options:
+          - 'auto'
+          - '17'
+          - '21'
+          - '25'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Скачать код репозитория
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+
+      - name: Определить папку проекта, подставить шаблон и выбрать версию Java
+        id: detect
+        run: |
+          TARGET_DIR="${{ inputs.project_dir }}"
+
+          is_project_root() {
+            local d="$1"
+            [ -f "$d/build.gradle.kts" ] || [ -f "$d/build.gradle" ] || [ -f "$d/pom.xml" ] || [ -f "$d/pack.mcmeta" ] || [ -f "$d/template.txt" ] || [ -f "$d/src/main/resources/plugin.yml" ] || [ -f "$d/src/main/resources/paper-plugin.yml" ] || [ -f "$d/src/main/resources/fabric.mod.json" ] || [ -f "$d/src/main/resources/META-INF/neoforge.mods.toml" ]
+          }
+
+          if [ -z "$TARGET_DIR" ]; then
+            CHANGED_FILES=$(git diff-tree --no-commit-id --name-only -r HEAD 2>/dev/null || true)
+            for f in $CHANGED_FILES; do
+              case "$f" in
+                .github/*|templates/*|README.md|projects/.gitkeep) continue ;;
+              esac
+              DIR=$(dirname "$f")
+              while [ "$DIR" != "." ] && [ "$DIR" != "/" ]; do
+                if is_project_root "$DIR"; then
+                  TARGET_DIR="$DIR"
+                  break 2
+                fi
+                DIR=$(dirname "$DIR")
+              done
+            done
+          fi
+
+          if [ -z "$TARGET_DIR" ]; then
+            if is_project_root "."; then
+              TARGET_DIR="."
+            else
+              for candidate in projects/*; do
+                if [ -d "$candidate" ] && is_project_root "$candidate"; then
+                  TARGET_DIR="$candidate"
+                  break
+                fi
+              done
+            fi
+          fi
+
+          if [ -z "$TARGET_DIR" ] || [ ! -d "$TARGET_DIR" ]; then
+            echo "Проекты в папке projects/ пока не найдены — сборка пропущена."
+            echo "project_type=none" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "project_dir=$TARGET_DIR" >> "$GITHUB_OUTPUT"
+          echo "Выбран проект: $TARGET_DIR"
+
+          SELECTED_TEMPLATE="${{ inputs.template }}"
+          if [ -z "$SELECTED_TEMPLATE" ]; then
+            SELECTED_TEMPLATE="auto"
+          fi
+
+          if [ "$SELECTED_TEMPLATE" = "auto" ]; then
+            if [ -f "$TARGET_DIR/template.txt" ]; then
+              SELECTED_TEMPLATE=$(tr -d '[:space:]' < "$TARGET_DIR/template.txt")
+            elif [ ! -f "$TARGET_DIR/build.gradle.kts" ] && [ ! -f "$TARGET_DIR/build.gradle" ] && [ ! -f "$TARGET_DIR/pom.xml" ] && [ ! -f "$TARGET_DIR/pack.mcmeta" ]; then
+              if [ -f "$TARGET_DIR/src/main/resources/fabric.mod.json" ]; then
+                META_BLOB=$(cat "$TARGET_DIR/src/main/resources/fabric.mod.json" "$TARGET_DIR/gradle.properties" 2>/dev/null || true)
+                if echo "$META_BLOB" | grep -Eq '(26\.|>=25)'; then
+                  SELECTED_TEMPLATE="fabric-26.3"
+                else
+                  SELECTED_TEMPLATE="fabric-1.21.4"
+                fi
+              elif [ -f "$TARGET_DIR/src/main/resources/META-INF/neoforge.mods.toml" ]; then
+                SELECTED_TEMPLATE="neoforge"
+              elif [ -f "$TARGET_DIR/src/main/resources/plugin.yml" ] || [ -f "$TARGET_DIR/src/main/resources/paper-plugin.yml" ]; then
+                SELECTED_TEMPLATE="paper"
+              else
+                SELECTED_TEMPLATE="none"
+              fi
+            else
+              SELECTED_TEMPLATE="none"
+            fi
+          fi
+
+          if [ "$SELECTED_TEMPLATE" != "none" ] && [ -d "templates/$SELECTED_TEMPLATE" ]; then
+            echo "Применяю шаблон сборки: templates/$SELECTED_TEMPLATE"
+            for tpl_file in "templates/$SELECTED_TEMPLATE"/*; do
+              fname=$(basename "$tpl_file")
+              if [ "$fname" = "gradle.properties" ] && [ -f "$TARGET_DIR/gradle.properties" ]; then
+                echo "" >> "$TARGET_DIR/gradle.properties"
+                while IFS= read -r line || [ -n "$line" ]; do
+                  case "$line" in
+                    ""|\#*) continue ;;
+                  esac
+                  key="${line%%=*}"
+                  if ! grep -Eq "^[[:space:]]*${key}[[:space:]]*=" "$TARGET_DIR/gradle.properties"; then
+                    echo "$line" >> "$TARGET_DIR/gradle.properties"
+                  fi
+                done < "$tpl_file"
+              elif [ ! -f "$TARGET_DIR/$fname" ]; then
+                cp "$tpl_file" "$TARGET_DIR/$fname"
+              fi
+            done
+          fi
+
+          if [ -f "$TARGET_DIR/build.gradle.kts" ] || [ -f "$TARGET_DIR/build.gradle" ]; then
+            PROJECT_TYPE="gradle"
+          elif [ -f "$TARGET_DIR/pom.xml" ]; then
+            PROJECT_TYPE="maven"
+          elif [ -f "$TARGET_DIR/pack.mcmeta" ]; then
+            PROJECT_TYPE="pack"
+          else
+            echo "Ошибка: в $TARGET_DIR не найдены build.gradle(.kts), pom.xml или pack.mcmeta!"
+            exit 1
+          fi
+          echo "project_type=$PROJECT_TYPE" >> "$GITHUB_OUTPUT"
+
+          if [ -f "$TARGET_DIR/gradlew" ]; then
+            echo "has_wrapper=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_wrapper=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          JAVA_VER="${{ inputs.java_version }}"
+          if [ -z "$JAVA_VER" ] || [ "$JAVA_VER" = "auto" ]; then
+            CONFIG_BLOB=$(cat "$TARGET_DIR"/gradle.properties "$TARGET_DIR"/build.gradle "$TARGET_DIR"/build.gradle.kts "$TARGET_DIR"/pom.xml "$TARGET_DIR"/src/main/resources/fabric.mod.json "$TARGET_DIR"/src/main/resources/META-INF/neoforge.mods.toml "$TARGET_DIR"/src/main/resources/plugin.yml 2>/dev/null || true)
+            if echo "$CONFIG_BLOB" | grep -Eq '(minecraft_version.*26\.|paper-api:26\.|api-version.*26\.|JAVA_25|java_version=25|of\(25\)|>25<)'; then
+              JAVA_VER="25"
+            elif echo "$CONFIG_BLOB" | grep -Eq '(minecraft_version.*1\.20\.[1-4]|JAVA_17|java_version=17|of\(17\)|>17<)'; then
+              JAVA_VER="17"
+            else
+              JAVA_VER="21"
+            fi
+          fi
+          echo "java_version=$JAVA_VER" >> "$GITHUB_OUTPUT"
+
+          if [ "$JAVA_VER" = "25" ]; then
+            echo "gradle_version=9.2.1" >> "$GITHUB_OUTPUT"
+          else
+            echo "gradle_version=8.12.1" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Установить Java ${{ steps.detect.outputs.java_version }}
+        if: steps.detect.outputs.project_type == 'gradle' || steps.detect.outputs.project_type == 'maven'
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: ${{ steps.detect.outputs.java_version }}
+
+      - name: Настроить Gradle и кэш (с Wrapper)
+        if: steps.detect.outputs.project_type == 'gradle' && steps.detect.outputs.has_wrapper == 'true'
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Настроить Gradle и кэш (без Wrapper)
+        if: steps.detect.outputs.project_type == 'gradle' && steps.detect.outputs.has_wrapper == 'false'
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ steps.detect.outputs.gradle_version }}
+
+      - name: Собрать JAR (Gradle)
+        if: steps.detect.outputs.project_type == 'gradle'
+        working-directory: ${{ steps.detect.outputs.project_dir }}
+        run: |
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            ./gradlew build --no-daemon
+          else
+            gradle build --no-daemon
+          fi
+
+      - name: Собрать JAR (Maven)
+        if: steps.detect.outputs.project_type == 'maven'
+        working-directory: ${{ steps.detect.outputs.project_dir }}
+        run: mvn -B package
+
+      - name: Собрать артефакты .jar
+        if: steps.detect.outputs.project_type == 'gradle' || steps.detect.outputs.project_type == 'maven'
+        run: |
+          mkdir -p release_output
+          find "${{ steps.detect.outputs.project_dir }}" \
+            \( -path "*/build/libs/*.jar" -o -path "*/target/*.jar" \) \
+            ! -name "*-sources.jar" \
+            ! -name "*-javadoc.jar" \
+            ! -name "*-dev.jar" \
+            ! -name "*-plain.jar" \
+            ! -name "original-*.jar" \
+            -exec cp {} release_output/ \;
+          ls -lh release_output/
+
+      - name: Проверить и упаковать Datapack / Resource Pack (.zip + SHA-1)
+        if: steps.detect.outputs.project_type == 'pack'
+        run: |
+          mkdir -p release_output
+          python3 .github/scripts/validate_pack.py "${{ steps.detect.outputs.project_dir }}" release_output
+
+      - name: Загрузить готовый .jar или .zip в Artifacts
+        if: steps.detect.outputs.project_type != 'none'
+        uses: actions/upload-artifact@v5
+        with:
+          name: minecraft-build-output
+          path: release_output/*
+          if-no-files-found: error
+          retention-days: 30
