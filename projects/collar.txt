@@ -1,0 +1,201 @@
+=== FILE: gradle.properties ===
+mod_id=collar
+maven_group=com.stasxp.collar
+mod_version=0.1.0
+minecraft_version=26.3
+java_version=25
+=== FILE: src/main/resources/fabric.mod.json ===
+{
+  "schemaVersion": 1,
+  "id": "collar",
+  "version": "${version}",
+  "name": "Collar & Leash",
+  "description": "Player collar and leash mod for Minecraft.",
+  "authors": [
+    "stasxp"
+  ],
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "com.stasxp.collar.CollarMod"
+    ],
+    "client": [
+      "com.stasxp.collar.client.CollarClient"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": "~26.3",
+    "java": ">=25",
+    "fabric-api": "*"
+  }
+}
+=== FILE: src/main/java/com/stasxp/collar/CollarMod.java ===
+package com.stasxp.collar;
+
+import com.stasxp.collar.registry.ModItems;
+import net.fabricmc.api.ModInitializer;
+import net.minecraft.resources.Identifier;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+public class CollarMod implements ModInitializer {
+    public static final String MOD_ID = "collar";
+    public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
+
+    public static Identifier id(String path) {
+        return Identifier.fromNamespaceAndPath(MOD_ID, path);
+    }
+
+    @Override
+    public void onInitialize() {
+        ModItems.register();
+        LOGGER.info("Collar & Leash initialized.");
+    }
+}
+=== FILE: src/main/java/com/stasxp/collar/registry/ModItems.java ===
+package com.stasxp.collar.registry;
+
+import com.stasxp.collar.CollarMod;
+import net.fabricmc.fabric.api.creativetab.v1.CreativeModeTabEvents;
+import net.minecraft.core.Registry;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.item.CreativeModeTabs;
+import net.minecraft.world.item.Item;
+
+import java.util.function.Function;
+
+public final class ModItems {
+    public static final Item COLLAR = registerItem(
+            "collar",
+            Item::new,
+            new Item.Properties().stacksTo(1)
+    );
+
+    public static final Item PLAYER_LEASH = registerItem(
+            "player_leash",
+            Item::new,
+            new Item.Properties().stacksTo(1)
+    );
+
+    private ModItems() {
+    }
+
+    private static Item registerItem(String name, Function<Item.Properties, Item> factory, Item.Properties properties) {
+        ResourceKey<Item> key = ResourceKey.create(Registries.ITEM, CollarMod.id(name));
+        Item item = factory.apply(properties.setId(key));
+        return Registry.register(BuiltInRegistries.ITEM, key, item);
+    }
+
+    public static void register() {
+        CreativeModeTabEvents.modifyOutputEvent(CreativeModeTabs.TOOLS_AND_UTILITIES).register(output -> {
+            output.accept(COLLAR);
+            output.accept(PLAYER_LEASH);
+        });
+    }
+}
+=== FILE: src/main/java/com/stasxp/collar/client/CollarClient.java ===
+package com.stasxp.collar.client;
+
+import net.fabricmc.api.ClientModInitializer;
+
+public class CollarClient implements ClientModInitializer {
+    @Override
+    public void onInitializeClient() {
+    }
+}
+=== FILE: src/main/resources/assets/collar/items/collar.json ===
+{
+  "model": {
+    "type": "minecraft:model",
+    "model": "collar:item/collar",
+    "tints": [
+      {
+        "type": "minecraft:dye",
+        "default": 10511680
+      }
+    ]
+  }
+}
+=== FILE: src/main/resources/assets/collar/items/player_leash.json ===
+{
+  "model": {
+    "type": "minecraft:model",
+    "model": "collar:item/player_leash"
+  }
+}
+=== FILE: src/main/resources/assets/collar/models/item/collar.json ===
+{
+  "parent": "minecraft:item/generated",
+  "textures": {
+    "layer0": "minecraft:item/wolf_armor"
+  }
+}
+=== FILE: src/main/resources/assets/collar/models/item/player_leash.json ===
+{
+  "parent": "minecraft:item/generated",
+  "textures": {
+    "layer0": "minecraft:item/lead"
+  }
+}
+=== FILE: src/main/resources/assets/collar/lang/en_us.json ===
+{
+  "item.collar.collar": "Player Collar",
+  "item.collar.player_leash": "Player Leash"
+}
+=== FILE: src/main/resources/assets/collar/lang/ru_ru.json ===
+{
+  "item.collar.collar": "Ошейник для игрока",
+  "item.collar.player_leash": "Поводок для игрока"
+}
+=== FILE: src/main/resources/data/collar/recipe/collar.json ===
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "equipment",
+  "pattern": [
+    " L ",
+    "LIL",
+    " L "
+  ],
+  "key": {
+    "L": "minecraft:leather",
+    "I": "minecraft:iron_ingot"
+  },
+  "result": {
+    "id": "collar:collar",
+    "count": 1
+  }
+}
+=== FILE: src/main/resources/data/collar/recipe/collar_dyed.json ===
+{
+  "type": "minecraft:crafting_dye",
+  "dye": "#minecraft:dyes",
+  "target": "collar:collar",
+  "result": {
+    "id": "collar:collar"
+  }
+}
+=== FILE: src/main/resources/data/collar/recipe/player_leash.json ===
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "equipment",
+  "ingredients": [
+    "minecraft:lead",
+    "minecraft:leather"
+  ],
+  "result": {
+    "id": "collar:player_leash",
+    "count": 1
+  }
+}
+=== FILE: src/main/resources/data/minecraft/tags/item/cauldron_can_remove_dye.json ===
+{
+  "replace": false,
+  "values": [
+    "collar:collar"
+  ]
+}
+=== END ===
