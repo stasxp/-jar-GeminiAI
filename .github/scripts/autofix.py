@@ -90,6 +90,17 @@ def fix(text, mc):
     sub(r"net\.minecraft\.world\.entity\.player\.Prediction\b", "net.minecraft.util.Prediction",
         "пакет Prediction", since=(26, 3))
 
+    # 26.3: рендер и клавиши (ввод переехал с GLFW на SDL)
+    sub(r"net\.minecraft\.client\.renderer\.state\.CameraRenderState\b",
+        "net.minecraft.client.renderer.state.level.CameraRenderState", "пакет CameraRenderState", since=(26, 3))
+    sub(r"\.mulPose\(\s*Axis\.([XYZ][PN])\.rotationDegrees\(((?:[^()\n]|\([^()\n]*\))*)\)\s*\)",
+        r".rotateDegrees(Axis.\1, \2)", "mulPose → rotateDegrees", since=(26, 3))
+    sub(r"\bInputConstants\.Type\.KEYSYM\b", "InputConstants.Type.KEYBOARD", "KEYSYM → KEYBOARD", since=(26, 3))
+    sub(r"\bGLFW\.GLFW_KEY_([A-Z])\b", r"InputConstants.KEY_\1", "клавиша GLFW → InputConstants",
+        since=(26, 3), imports=["com.mojang.blaze3d.platform.InputConstants"])
+    if mc >= (26, 3) and not re.search(r"\bGLFW\.", text):
+        text = re.sub(r"^import org\.lwjgl\.glfw\.GLFW;\n", "", text, flags=re.M)
+
     # Обрезанные при копировании дженерики: "Iterator> it = ..." -> "var it = ..."
     sub(r"^(\s*)(?:Iterator|Map\.Entry|Map|List|Set|Optional)>+[ \t]+(\w+)[ \t]*=", r"\1var \2 =",
         "обрезанный тип → var", since=(0,))
@@ -118,7 +129,15 @@ def fix(text, mc):
                 return None
             return f"{match.group(0)}{args[0]}, {prediction})"
 
+        def block_properties(match, args):
+            # NeoForge: третьим аргументом нужен Supplier, а не готовые Properties
+            if len(args) != 3 or not args[2].strip().startswith("BlockBehaviour.Properties."):
+                return None
+            third = args[2].replace("BlockBehaviour.Properties.", "() -> BlockBehaviour.Properties.", 1)
+            return f"{match.group(0)}{args[0]},{args[1]},{third})"
+
         for pattern, rewrite, label in (
+                (r"\.registerBlock\(", block_properties, "registerBlock: Properties → Supplier"),
                 (r"\b(?:player|wearer|owner|target|serverPlayer)\.drop\(", drop, "drop: добавлен Prediction"),
                 (r"\.placeItemBackInInventory\(", give_back, "placeItemBackInInventory: добавлен Prediction")):
             text, count = rewrite_calls(text, pattern, rewrite)
