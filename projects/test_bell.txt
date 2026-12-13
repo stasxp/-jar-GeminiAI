@@ -1,0 +1,806 @@
+=== FILE: gradle.properties ===
+mod_id=test_bell
+maven_group=com.stasxp.testbell
+mod_version=1.0.0
+minecraft_version=26.3
+=== FILE: src/main/resources/META-INF/neoforge.mods.toml ===
+modLoader="javafml"
+loaderVersion="[1,)"
+license="MIT"
+
+[[mods]]
+modId="test_bell"
+version="${file.jarVersion}"
+displayName="Watch Bell"
+description='''Watchdog Bell mod for NeoForge 26.3'''
+
+[[dependencies.test_bell]]
+    modId="neoforge"
+    type="required"
+    versionRange="[26.0,)"
+    ordering="NONE"
+    side="BOTH"
+
+[[dependencies.test_bell]]
+    modId="minecraft"
+    type="required"
+    versionRange="[26.3,26.4)"
+    ordering="NONE"
+    side="BOTH"
+=== FILE: src/main/java/com/stasxp/testbell/TestBellMod.java ===
+package com.stasxp.testbell;
+
+import com.stasxp.testbell.block.WatchBellBlock;
+import com.stasxp.testbell.block.WatchBellBlockEntity;
+import com.stasxp.testbell.network.NearestBellResponsePayload;
+import com.stasxp.testbell.network.QueryNearestBellPayload;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.CreativeModeTabs;
+import net.minecraft.world.level.block.SoundType;
+import net.minecraft.world.level.block.entity.BlockEntityType;
+import net.minecraft.world.level.block.state.BlockBehaviour;
+import net.minecraft.world.level.material.MapColor;
+import net.neoforged.bus.api.IEventBus;
+import net.neoforged.fml.common.Mod;
+import net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent;
+import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
+import net.neoforged.neoforge.network.registration.PayloadRegistrar;
+import net.neoforged.neoforge.registries.DeferredBlock;
+import net.neoforged.neoforge.registries.DeferredHolder;
+import net.neoforged.neoforge.registries.DeferredItem;
+import net.neoforged.neoforge.registries.DeferredRegister;
+
+@Mod(TestBellMod.MOD_ID)
+public class TestBellMod {
+    public static final String MOD_ID = "test_bell";
+
+    public static final DeferredRegister.Blocks BLOCKS = DeferredRegister.createBlocks(MOD_ID);
+```text
+=== FILE: gradle.properties ===
+mod_id=test_bell
+maven_group=com.stasxp.testbell
+mod_version=1.0.0
+minecraft_version=26.3
+=== FILE: src/main/resources/META-INF/neoforge.mods.toml ===
+modLoader="javafml"
+loaderVersion="[1,)"
+license="MIT"
+
+[[mods]]
+modId="test_bell"
+version="${file.jarVersion}"
+displayName="Watch Bell"
+description='''Watchbell mod for NeoForge 26.3.'''
+
+[[dependencies.test_bell]]
+modId="neoforge"
+type="required"
+versionRange="[26.3,)"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.test_bell]]
+modId="minecraft"
+type="required"
+versionRange="[26.3,26.4)"
+ordering="NONE"
+side="BOTH"
+=== FILE: src/main/java/com/stasxp/testbell/TestBellMod.java ===
+package com.stasxp.testbell;
+
+import com.stasxp.testbell.network.ModNetworking;
+import com.stasxp.testbell.registry.ModBlockEntities;
+import com.stasxp.testbell.registry.ModBlocks;
+import com.stasxp.testbell.registry.ModItems;
+import net.minecraft.world.item.CreativeModeTabs;
+import net.neoforged.bus.api.IEventBus;
+import net.neoforged.fml.common.Mod;
+import net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent;
+
+@Mod(TestBellMod.MOD_ID)
+public class TestBellMod {
+    public static final String MOD_ID = "test_bell";
+
+    public TestBellMod(IEventBus modEventBus) {
+        ModBlocks.BLOCKS.register(modEventBus);
+        ModItems.ITEMS.register(modEventBus);
+        ModBlockEntities.BLOCK_ENTITIES.register(modEventBus);
+
+        modEventBus.addListener(this::addCreative);
+        modEventBus.addListener(ModNetworking::register);
+    }
+
+    private void addCreative(BuildCreativeModeTabContentsEvent event) {
+        if (event.getTabKey() == CreativeModeTabs.FUNCTIONAL_BLOCKS) {
+            event.accept(ModItems.WATCH_BELL_ITEM);
+        }
+    }
+}
+=== FILE: src/main/java/com/stasxp/testbell/registry/ModBlocks.java ===
+package com.stasxp.testbell.registry;
+
+import com.stasxp.testbell.TestBellMod;
+import com.stasxp.testbell.block.WatchBellBlock;
+import net.minecraft.world.level.block.SoundType;
+import net.minecraft.world.level.block.state.BlockBehaviour;
+import net.minecraft.world.level.material.MapColor;
+import net.neoforged.neoforge.registries.DeferredBlock;
+import net.neoforged.neoforge.registries.DeferredRegister;
+
+public final class ModBlocks {
+    public static final DeferredRegister.Blocks BLOCKS = DeferredRegister.createBlocks(TestBellMod.MOD_ID);
+
+    public static final DeferredBlock<WatchBellBlock> WATCH_BELL = BLOCKS.registerBlock(
+            "watch_bell",
+            WatchBellBlock::new,
+            BlockBehaviour.Properties.of()
+                    .mapColor(MapColor.GOLD)
+                    .strength(2.5F, 6.0F)
+                    .sound(SoundType.ANVIL)
+                    .noOcclusion()
+    );
+
+    private ModBlocks() {}
+}
+=== FILE: src/main/java/com/stasxp/testbell/registry/ModItems.java ===
+package com.stasxp.testbell.registry;
+
+import com.stasxp.testbell.TestBellMod;
+import net.minecraft.world.item.BlockItem;
+import net.neoforged.neoforge.registries.DeferredItem;
+import net.neoforged.neoforge.registries.DeferredRegister;
+
+public final class ModItems {
+    public static final DeferredRegister.Items ITEMS = DeferredRegister.createItems(TestBellMod.MOD_ID);
+
+    public static final DeferredItem<BlockItem> WATCH_BELL_ITEM = ITEMS.registerSimpleBlockItem(
+            "watch_bell",
+            ModBlocks.WATCH_BELL
+    );
+
+    private ModItems() {}
+}
+=== FILE: src/main/java/com/stasxp/testbell/registry/ModBlockEntities.java ===
+package com.stasxp.testbell.registry;
+
+import com.stasxp.testbell.TestBellMod;
+import com.stasxp.testbell.block.entity.WatchBellBlockEntity;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.world.level.block.entity.BlockEntityType;
+import net.neoforged.neoforge.registries.DeferredHolder;
+import net.neoforged.neoforge.registries.DeferredRegister;
+
+public final class ModBlockEntities {
+    public static final DeferredRegister<BlockEntityType<?>> BLOCK_ENTITIES =
+            DeferredRegister.create(Registries.BLOCK_ENTITY_TYPE, TestBellMod.MOD_ID);
+
+    public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<WatchBellBlockEntity>> WATCH_BELL =
+            BLOCK_ENTITIES.register(
+                    "watch_bell",
+                    () -> new BlockEntityType<>(WatchBellBlockEntity::new, ModBlocks.WATCH_BELL.get())
+            );
+
+    private ModBlockEntities() {}
+}
+=== FILE: src/main/java/com/stasxp/testbell/block/WatchBellBlock.java ===
+package com.stasxp.testbell.block;
+
+import com.stasxp.testbell.block.entity.WatchBellBlockEntity;
+import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.util.Prediction;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.EntityBlock;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.state.BlockBehaviour;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.shapes.CollisionContext;
+import net.minecraft.world.phys.shapes.VoxelShape;
+
+public class WatchBellBlock extends Block implements EntityBlock {
+    private static final VoxelShape SHAPE = Block.box(2.0, 0.0, 2.0, 14.0, 15.0, 14.0);
+
+    public WatchBellBlock(BlockBehaviour.Properties properties) {
+        super(properties);
+    }
+
+    @Override
+    protected VoxelShape getShape(BlockState state, BlockGetter level, BlockPos pos, CollisionContext context) {
+        return SHAPE;
+    }
+
+    @Override
+    public BlockEntity newBlockEntity(BlockPos pos, BlockState state) {
+        return new WatchBellBlockEntity(pos, state);
+    }
+
+    @Override
+    protected InteractionResult useItemOn(
+            ItemStack stack,
+            BlockState state,
+            Level level,
+            BlockPos pos,
+            Player player,
+            InteractionHand hand,
+            BlockHitResult hitResult
+    ) {
+        if (hand != InteractionHand.MAIN_HAND) {
+            return InteractionResult.PASS;
+        }
+
+        if (player.isShiftKeyDown()) {
+            if (!stack.isEmpty()) {
+                return InteractionResult.PASS;
+            }
+            if (!level.isClientSide()) {
+                dropOneEmeraldFromInventory(player);
+            }
+            return InteractionResult.SUCCESS;
+        }
+
+        if (!level.isClientSide()) {
+            level.playSound(null, pos, SoundEvents.BELL_BLOCK, SoundSource.BLOCKS, 2.0F, 1.0F);
+            if (level.getBlockEntity(pos) instanceof WatchBellBlockEntity bellEntity) {
+                int count = bellEntity.incrementRingCount();
+                player.sendOverlayMessage(Component.translatable("message.test_bell.ring_count", count));
+            }
+        }
+        return InteractionResult.SUCCESS;
+    }
+
+    private static void dropOneEmeraldFromInventory(Player player) {
+        Inventory inventory = player.getInventory();
+        for (int i = 0; i < inventory.getContainerSize(); i++) {
+            ItemStack slotStack = inventory.getItem(i);
+            if (slotStack.is(Items.EMERALD) && !slotStack.isEmpty()) {
+                ItemStack oneEmerald = inventory.removeItem(i, 1);
+                if (!oneEmerald.isEmpty()) {
+                    player.drop(oneEmerald, false, Prediction.SERVER_ONLY);
+                    return;
+                }
+            }
+        }
+        player.sendSystemMessage(Component.translatable("message.test_bell.no_emerald"));
+    }
+}
+=== FILE: src/main/java/com/stasxp/testbell/block/entity/WatchBellBlockEntity.java ===
+package com.stasxp.testbell.block.entity;
+
+import com.stasxp.testbell.registry.ModBlockEntities;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.storage.ValueInput;
+import net.minecraft.world.level.storage.ValueOutput;
+
+public class WatchBellBlockEntity extends BlockEntity {
+    private static final String TAG_RING_COUNT = "ring_count";
+    private int ringCount = 0;
+
+    public WatchBellBlockEntity(BlockPos pos, BlockState state) {
+        super(ModBlockEntities.WATCH_BELL.get(), pos, state);
+    }
+
+    public int incrementRingCount() {
+        this.ringCount++;
+        this.setChanged();
+        return this.ringCount;
+    }
+
+    public int getRingCount() {
+        return this.ringCount;
+    }
+
+    @Override
+    protected void saveAdditional(ValueOutput output) {
+        super.saveAdditional(output);
+        output.putInt(TAG_RING_COUNT, this.ringCount);
+    }
+
+    @Override
+    protected void loadAdditional(ValueInput input) {
+        super.loadAdditional(input);
+        this.ringCount = input.getIntOr(TAG_RING_COUNT, 0);
+    }
+}
+=== FILE: src/main/java/com/stasxp/testbell/network/QueryNearestBellPayload.java ===
+package com.stasxp.testbell.network;
+
+import com.stasxp.testbell.TestBellMod;
+import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.codec.StreamCodec;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+import net.minecraft.resources.Identifier;
+
+public record QueryNearestBellPayload() implements CustomPacketPayload {
+    public static final CustomPacketPayload.Type<QueryNearestBellPayload> TYPE =
+            new CustomPacketPayload.Type<>(Identifier.fromNamespaceAndPath(TestBellMod.MOD_ID, "query_nearest_bell"));
+
+    public static final StreamCodec<RegistryFriendlyByteBuf, QueryNearestBellPayload> STREAM_CODEC = StreamCodec.of(
+            (buf, payload) -> {},
+            buf -> new QueryNearestBellPayload()
+    );
+
+    @Override
+    public Type<? extends CustomPacketPayload> type() {
+        return TYPE;
+    }
+}
+=== FILE: src/main/java/com/stasxp/testbell/network/NearestBellResponsePayload.java ===
+package com.stasxp.testbell.network;
+
+import com.stasxp.testbell.TestBellMod;
+import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.codec.StreamCodec;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+import net.minecraft.resources.Identifier;
+
+public record NearestBellResponsePayload(boolean found, int count, int distance) implements CustomPacketPayload {
+    public static final CustomPacketPayload.Type<NearestBellResponsePayload> TYPE =
+            new CustomPacketPayload.Type<>(Identifier.fromNamespaceAndPath(TestBellMod.MOD_ID, "nearest_bell_response"));
+
+    public static final StreamCodec<RegistryFriendlyByteBuf, NearestBellResponsePayload> STREAM_CODEC = StreamCodec.of(
+            (buf, payload) -> {
+                buf.writeBoolean(payload.found());
+                buf.writeVarInt(payload.count());
+                buf.writeVarInt(payload.distance());
+            },
+            buf -> new NearestBellResponsePayload(
+                    buf.readBoolean(),
+                    buf.readVarInt(),
+                    buf.readVarInt()
+            )
+    );
+
+    @Override
+    public Type<? extends CustomPacketPayload> type() {
+        return TYPE;
+    }
+}
+=== FILE: src/main/java/com/stasxp/testbell/network/ModNetworking.java ===
+package com.stasxp.testbell.network;
+
+import com.stasxp.testbell.block.entity.WatchBellBlockEntity;
+import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
+import net.neoforged.neoforge.network.handling.IPayloadContext;
+import net.neoforged.neoforge.network.registration.PayloadRegistrar;
+
+public final class ModNetworking {
+    private static final int SEARCH_RADIUS_BLOCKS = 64;
+
+    private ModNetworking() {}
+
+    public static void register(RegisterPayloadHandlersEvent event) {
+        PayloadRegistrar registrar = event.registrar("1");
+        registrar.playToServer(
+                QueryNearestBellPayload.TYPE,
+                QueryNearestBellPayload.STREAM_CODEC,
+                ModNetworking::handleQueryOnServer
+        );
+        registrar.playToClient(
+                NearestBellResponsePayload.TYPE,
+                NearestBellResponsePayload.STREAM_CODEC,
+                ModNetworking::handleResponseOnClient
+        );
+    }
+
+    private static void handleQueryOnServer(QueryNearestBellPayload payload, IPayloadContext context) {
+        context.enqueueWork(() -> {
+            if (!(context.player() instanceof ServerPlayer player)) {
+                return;
+            }
+            ServerLevel level = player.level();
+            BlockPos playerPos = player.blockPosition();
+            int chunkRadius = (SEARCH_RADIUS_BLOCKS >> 4) + 1;
+            int centerChunkX = playerPos.getX() >> 4;
+            int centerChunkZ = playerPos.getZ() >> 4;
+            double maxDistSqr = (double) SEARCH_RADIUS_BLOCKS * SEARCH_RADIUS_BLOCKS;
+
+            WatchBellBlockEntity nearest = null;
+            double bestDistSqr = Double.MAX_VALUE;
+
+            for (int cx = centerChunkX - chunkRadius; cx <= centerChunkX + chunkRadius; cx++) {
+                for (int cz = centerChunkZ - chunkRadius; cz <= centerChunkZ + chunkRadius; cz++) {
+                    LevelChunk chunk = level.getChunkSource().getChunkNow(cx, cz);
+                    if (chunk == null) {
+                        continue;
+                    }
+                    for (var be : chunk.getBlockEntities().values()) {
+                        if (be instanceof WatchBellBlockEntity bell) {
+                            double distSqr = bell.getBlockPos().distSqr(playerPos);
+                            if (distSqr <= maxDistSqr && distSqr < bestDistSqr) {
+                                bestDistSqr = distSqr;
+                                nearest = bell;
+                            }
+                        }
+                    }
+                }
+            }
+
+            NearestBellResponsePayload response = nearest != null
+                    ? new NearestBellResponsePayload(true, nearest.getRingCount(), (int) Math.round(Math.sqrt(bestDistSqr)))
+                    : new NearestBellResponsePayload(false, 0, 0);
+
+            player.connection.send(new ClientboundCustomPayloadPacket(response));
+        });
+    }
+
+    private static void handleResponseOnClient(NearestBellResponsePayload payload, IPayloadContext context) {
+        context.enqueueWork(() -> {
+            if (payload.found()) {
+                context.player().sendSystemMessage(
+                        Component.translatable("message.test_bell.nearest_bell_count", payload.count(), payload.distance())
+                );
+            } else {
+                context.player().sendSystemMessage(
+                        Component.translatable("message.test_bell.no_bell_nearby")
+                );
+            }
+        });
+    }
+}
+=== FILE: src/main/java/com/stasxp/testbell/client/TestBellClient.java ===
+package com.stasxp.testbell.client;
+
+import com.mojang.blaze3d.platform.InputConstants;
+import com.stasxp.testbell.TestBellMod;
+import com.stasxp.testbell.network.QueryNearestBellPayload;
+import com.stasxp.testbell.registry.ModBlockEntities;
+import net.minecraft.client.KeyMapping;
+import net.minecraft.client.Minecraft;
+import net.minecraft.network.protocol.common.ServerboundCustomPayloadPacket;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.ClientTickEvent;
+import net.neoforged.neoforge.client.event.EntityRenderersEvent;
+import net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent;
+import org.lwjgl.glfw.GLFW;
+
+@EventBusSubscriber(modid = TestBellMod.MOD_ID, value = Dist.CLIENT)
+public final class TestBellClient {
+    public static final KeyMapping QUERY_BELL_KEY = new KeyMapping(
+            "key.test_bell.query_nearest",
+            InputConstants.Type.KEYSYM,
+            GLFW.GLFW_KEY_K,
+            KeyMapping.Category.MISC
+    );
+
+    private TestBellClient() {}
+
+    @SubscribeEvent
+    public static void onRegisterKeyMappings(RegisterKeyMappingsEvent event) {
+        event.register(QUERY_BELL_KEY);
+    }
+
+    @SubscribeEvent
+    public static void onRegisterRenderers(EntityRenderersEvent.RegisterRenderers event) {
+        event.registerBlockEntityRenderer(ModBlockEntities.WATCH_BELL.get(), WatchBellRenderer::new);
+    }
+
+    @SubscribeEvent
+    public static void onClientTick(ClientTickEvent.Post event) {
+        Minecraft minecraft = Minecraft.getInstance();
+        if (minecraft.player == null || minecraft.getConnection() == null) {
+            return;
+        }
+        while (QUERY_BELL_KEY.consumeClick()) {
+            minecraft.getConnection().send(new ServerboundCustomPayloadPacket(new QueryNearestBellPayload()));
+        }
+    }
+}
+=== FILE: src/main/java/com/stasxp/testbell/client/WatchBellRenderState.java ===
+package com.stasxp.testbell.client;
+
+import net.minecraft.client.renderer.blockentity.state.BlockEntityRenderState;
+
+public class WatchBellRenderState extends BlockEntityRenderState {
+    public boolean playerNearby = false;
+    public float spinAngle = 0.0F;
+    public float bobOffset = 0.0F;
+}
+=== FILE: src/main/java/com/stasxp/testbell/client/WatchBellRenderer.java ===
+package com.stasxp.testbell.client;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.math.Axis;
+import com.stasxp.testbell.block.entity.WatchBellBlockEntity;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.SubmitNodeCollector;
+import net.minecraft.client.renderer.blockentity.BlockEntityRenderer;
+import net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider;
+import net.minecraft.client.renderer.feature.ModelFeatureRenderer;
+import net.minecraft.client.renderer.rendertype.RenderTypes;
+import net.minecraft.client.renderer.state.CameraRenderState;
+import net.minecraft.client.renderer.texture.OverlayTexture;
+import net.minecraft.resources.Identifier;
+import net.minecraft.util.LightCoordsUtil;
+import net.minecraft.util.Mth;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.phys.Vec3;
+
+public class WatchBellRenderer implements BlockEntityRenderer<WatchBellBlockEntity, WatchBellRenderState> {
+    private static final Identifier EMERALD_TEXTURE =
+            Identifier.withDefaultNamespace("textures/item/emerald.png");
+    private static final double PROXIMITY_RADIUS_SQR = 64.0;
+
+    public WatchBellRenderer(BlockEntityRendererProvider.Context context) {}
+
+    @Override
+    public WatchBellRenderState createRenderState() {
+        return new WatchBellRenderState();
+    }
+
+    @Override
+    public void extractRenderState(
+            WatchBellBlockEntity blockEntity,
+            WatchBellRenderState renderState,
+            float partialTick,
+            Vec3 cameraPosition,
+            ModelFeatureRenderer.CrumblingOverlay breakProgress
+    ) {
+        BlockEntityRenderer.super.extractRenderState(blockEntity, renderState, partialTick, cameraPosition, breakProgress);
+        Level level = blockEntity.getLevel();
+        Player localPlayer = Minecraft.getInstance().player;
+        if (level != null && localPlayer != null) {
+            Vec3 bellCenter = Vec3.atCenterOf(blockEntity.getBlockPos());
+            renderState.playerNearby = localPlayer.position().distanceToSqr(bellCenter) <= PROXIMITY_RADIUS_SQR;
+            float time = level.getGameTime() + partialTick;
+            renderState.spinAngle = (time * 4.0F) % 360.0F;
+            renderState.bobOffset = Mth.sin(time * 0.1F) * 0.05F;
+            renderState.lightCoords = LightCoordsUtil.getLightCoords(level, blockEntity.getBlockPos().above());
+        } else {
+            renderState.playerNearby = false;
+        }
+    }
+
+    @Override
+    public void submit(
+            WatchBellRenderState renderState,
+            PoseStack poseStack,
+            SubmitNodeCollector nodeCollector,
+            CameraRenderState cameraRenderState
+    ) {
+        if (!renderState.playerNearby) {
+            return;
+        }
+
+        int light = renderState.lightCoords;
+        poseStack.pushPose();
+        poseStack.translate(0.5, 1.25 + renderState.bobOffset, 0.5);
+        poseStack.mulPose(Axis.YP.rotationDegrees(renderState.spinAngle));
+        poseStack.scale(0.35F, 0.35F, 0.35F);
+
+        nodeCollector.submitCustomGeometry(
+                poseStack,
+                RenderTypes.entityCutout(EMERALD_TEXTURE),
+                (pose, consumer) -> {
+                    // Передняя сторона
+                    consumer.addVertex(pose, -0.5F, -0.5F, 0.0F)
+                            .setColor(1.0F, 1.0F, 1.0F, 1.0F)
+                            .setUv(0.0F, 1.0F)
+                            .setOverlay(OverlayTexture.NO_OVERLAY)
+                            .setLight(light)
+                            .setNormal(pose, 0.0F, 0.0F, 1.0F);
+                    consumer.addVertex(pose, 0.5F, -0.5F, 0.0F)
+                            .setColor(1.0F, 1.0F, 1.0F, 1.0F)
+                            .setUv(1.0F, 1.0F)
+                            .setOverlay(OverlayTexture.NO_OVERLAY)
+                            .setLight(light)
+                            .setNormal(pose, 0.0F, 0.0F, 1.0F);
+                    consumer.addVertex(pose, 0.5F, 0.5F, 0.0F)
+                            .setColor(1.0F, 1.0F, 1.0F, 1.0F)
+                            .setUv(1.0F, 0.0F)
+                            .setOverlay(OverlayTexture.NO_OVERLAY)
+                            .setLight(light)
+                            .setNormal(pose, 0.0F, 0.0F, 1.0F);
+                    consumer.addVertex(pose, -0.5F, 0.5F, 0.0F)
+                            .setColor(1.0F, 1.0F, 1.0F, 1.0F)
+                            .setUv(0.0F, 0.0F)
+                            .setOverlay(OverlayTexture.NO_OVERLAY)
+                            .setLight(light)
+                            .setNormal(pose, 0.0F, 0.0F, 1.0F);
+
+                    // Задняя сторона
+                    consumer.addVertex(pose, 0.5F, -0.5F, 0.0F)
+                            .setColor(1.0F, 1.0F, 1.0F, 1.0F)
+                            .setUv(1.0F, 1.0F)
+                            .setOverlay(OverlayTexture.NO_OVERLAY)
+                            .setLight(light)
+                            .setNormal(pose, 0.0F, 0.0F, -1.0F);
+                    consumer.addVertex(pose, -0.5F, -0.5F, 0.0F)
+                            .setColor(1.0F, 1.0F, 1.0F, 1.0F)
+                            .setUv(0.0F, 1.0F)
+                            .setOverlay(OverlayTexture.NO_OVERLAY)
+                            .setLight(light)
+                            .setNormal(pose, 0.0F, 0.0F, -1.0F);
+                    consumer.addVertex(pose, -0.5F, 0.5F, 0.0F)
+                            .setColor(1.0F, 1.0F, 1.0F, 1.0F)
+                            .setUv(0.0F, 0.0F)
+                            .setOverlay(OverlayTexture.NO_OVERLAY)
+                            .setLight(light)
+                            .setNormal(pose, 0.0F, 0.0F, -1.0F);
+                    consumer.addVertex(pose, 0.5F, 0.5F, 0.0F)
+                            .setColor(1.0F, 1.0F, 1.0F, 1.0F)
+                            .setUv(1.0F, 0.0F)
+                            .setOverlay(OverlayTexture.NO_OVERLAY)
+                            .setLight(light)
+                            .setNormal(pose, 0.0F, 0.0F, -1.0F);
+                }
+        );
+
+        poseStack.popPose();
+    }
+}
+=== FILE: src/main/resources/assets/test_bell/blockstates/watch_bell.json ===
+{
+  "variants": {
+    "": {
+      "model": "test_bell:block/watch_bell"
+    }
+  }
+}
+=== FILE: src/main/resources/assets/test_bell/models/block/watch_bell.json ===
+{
+  "parent": "minecraft:block/block",
+  "textures": {
+    "wood": "minecraft:block/dark_oak_planks",
+    "stone": "minecraft:block/stone",
+    "gold": "minecraft:block/gold_block",
+    "particle": "minecraft:block/gold_block"
+  },
+  "elements": [
+    {
+      "from": [2, 0, 6],
+      "to": [4, 14, 10],
+      "faces": {
+        "north": { "texture": "#stone" },
+        "south": { "texture": "#stone" },
+        "east": { "texture": "#stone" },
+        "west": { "texture": "#stone" },
+        "up": { "texture": "#stone" },
+        "down": { "texture": "#stone" }
+      }
+    },
+    {
+      "from": [12, 0, 6],
+      "to": [14, 14, 10],
+      "faces": {
+        "north": { "texture": "#stone" },
+        "south": { "texture": "#stone" },
+        "east": { "texture": "#stone" },
+        "west": { "texture": "#stone" },
+        "up": { "texture": "#stone" },
+        "down": { "texture": "#stone" }
+      }
+    },
+    {
+      "from": [2, 13, 6],
+      "to": [14, 15, 10],
+      "faces": {
+        "north": { "texture": "#wood" },
+        "south": { "texture": "#wood" },
+        "east": { "texture": "#wood" },
+        "west": { "texture": "#wood" },
+        "up": { "texture": "#wood" },
+        "down": { "texture": "#wood" }
+      }
+    },
+    {
+      "from": [5, 5, 5],
+      "to": [11, 12, 11],
+      "faces": {
+        "north": { "texture": "#gold" },
+        "south": { "texture": "#gold" },
+        "east": { "texture": "#gold" },
+        "west": { "texture": "#gold" },
+        "up": { "texture": "#gold" },
+        "down": { "texture": "#gold" }
+      }
+    },
+    {
+      "from": [4, 3, 4],
+      "to": [12, 5, 12],
+      "faces": {
+        "north": { "texture": "#gold" },
+        "south": { "texture": "#gold" },
+        "east": { "texture": "#gold" },
+        "west": { "texture": "#gold" },
+        "up": { "texture": "#gold" },
+        "down": { "texture": "#gold" }
+      }
+    }
+  ]
+}
+=== FILE: src/main/resources/assets/test_bell/models/item/watch_bell.json ===
+{
+  "parent": "test_bell:block/watch_bell"
+}
+=== FILE: src/main/resources/assets/test_bell/items/watch_bell.json ===
+{
+  "model": {
+    "type": "minecraft:model",
+    "model": "test_bell:item/watch_bell"
+  }
+}
+=== FILE: src/main/resources/assets/test_bell/lang/en_us.json ===
+{
+  "block.test_bell.watch_bell": "Watch Bell",
+  "item.test_bell.watch_bell": "Watch Bell",
+  "key.test_bell.query_nearest": "Check Nearest Watch Bell",
+  "message.test_bell.ring_count": "Bell rings: %s",
+  "message.test_bell.no_emerald": "You have no emeralds in your inventory.",
+  "message.test_bell.nearest_bell_count": "Nearest watch bell (%s m): rung %s time(s).",
+  "message.test_bell.no_bell_nearby": "No watch bell found nearby."
+}
+=== FILE: src/main/resources/assets/test_bell/lang/ru_ru.json ===
+{
+  "block.test_bell.watch_bell": "Сторожевой колокол",
+  "item.test_bell.watch_bell": "Сторожевой колокол",
+  "key.test_bell.query_nearest": "Узнать счётчик ближайшего колокола",
+  "message.test_bell.ring_count": "Звонков в колокол: %s",
+  "message.test_bell.no_emerald": "В инвентаре нет изумрудов.",
+  "message.test_bell.nearest_bell_count": "Ближайший сторожевой колокол (%s м): позвонили %s раз(а).",
+  "message.test_bell.no_bell_nearby": "Поблизости нет сторожевого колокола."
+}
+=== FILE: src/main/resources/data/test_bell/recipe/watch_bell.json ===
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    "SSS",
+    "SGS",
+    " E "
+  ],
+  "key": {
+    "S": "minecraft:stick",
+    "G": "minecraft:gold_ingot",
+    "E": "minecraft:emerald"
+  },
+  "result": {
+    "id": "test_bell:watch_bell",
+    "count": 1
+  }
+}
+=== FILE: src/main/resources/data/test_bell/loot_table/blocks/watch_bell.json ===
+{
+  "type": "minecraft:block",
+  "pools": [
+    {
+      "rolls": 1,
+      "bonus_rolls": 0,
+      "entries": [
+        {
+          "type": "minecraft:item",
+          "name": "test_bell:watch_bell"
+        }
+      ],
+      "conditions": [
+        {
+          "condition": "minecraft:survives_explosion"
+        }
+      ]
+    }
+  ]
+}
+=== END ===
