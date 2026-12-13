@@ -38,6 +38,8 @@ def other_error(log):
 def main():
     log_path, project = Path(sys.argv[1]), Path(sys.argv[2])
     log = log_path.read_text(encoding="utf-8", errors="replace") if log_path.is_file() else ""
+    if not log and Path("release_output/errors.txt").is_file():
+        return  # сборка не начиналась: отчёт уже записал prepare.py
     errors = java_errors(log)
     body = "\n\n".join(errors[:30]) if errors else other_error(log)
     text = (f"Сборка проекта {project.name} упала. Исправь только эти ошибки, ничего другого не меняй, "
