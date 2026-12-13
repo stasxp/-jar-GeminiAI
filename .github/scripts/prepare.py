@@ -112,6 +112,10 @@ def unpack_bundle(bundle, project):
             name = re.sub(rf"^(projects/)?{re.escape(project.name)}/", "", name)
             if name.startswith("/") or ".." in name.split("/") or ":" in name:
                 fail(f"{bundle.name}: недопустимый путь {name}")
+            if files and name == next(iter(files)):
+                # Gemini оборвал ответ и начал заново: верна только последняя попытка.
+                print(f"::warning::{bundle.name}: проект начат заново, оборванное начало отброшено")
+                files.clear()
             if name in files:
                 fail(f"{bundle.name}: файл {name} указан дважды")
         elif re.match(r"^=== END ===\s*$", line):
