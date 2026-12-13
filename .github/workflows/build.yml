@@ -107,7 +107,7 @@ jobs:
               ! -name "*-plain.jar" ! -name "original-*.jar" -exec cp {} release_output/ \;
           fi
           ls -lh release_output/
-          ls release_output/*.jar release_output/*.zip >/dev/null 2>&1 || { echo "::error::Сборка не дала ни одного файла"; exit 1; }
+          ls release_output | grep -qE '\.(jar|zip)$' || { echo "::error::Сборка не дала ни одного файла"; exit 1; }
 
       - uses: actions/upload-artifact@v6
         if: ${{ !cancelled() }}
