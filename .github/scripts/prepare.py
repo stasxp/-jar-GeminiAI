@@ -14,7 +14,17 @@ VERSIONS = json.loads((ROOT / "templates/versions.json").read_text(encoding="utf
 
 
 def fail(msg):
+    """Останавливает сборку и кладёт причину в errors.txt, чтобы её можно было отправить Gemini."""
     print(f"::error::{msg}")
+    out = ROOT / "release_output"
+    out.mkdir(exist_ok=True)
+    name = Path(sys.argv[1]).name if len(sys.argv) > 1 else "?"
+    text = (f"Сборка проекта {name} упала. Исправь только эти ошибки, ничего другого не меняй, "
+            f"и выдай весь проект одним блоком.\n\n{msg}\n")
+    (out / "errors.txt").write_text(text, encoding="utf-8")
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
+            fh.write(f"## Сборка {name} упала\n\n````text\n{text}````\n")
     sys.exit(1)
 
 
@@ -198,6 +208,73 @@ def check_sources(project, kind):
                 require_class(project, entry["value"] if isinstance(entry, dict) else entry, "fabric.mod.json")
 
 
+def tint_sources(node):
+    if isinstance(node, dict):
+        if node.get("type") in ("minecraft:dye", "dye", "minecraft:firework", "firework") and "default" in node:
+            yield node["type"], node["default"]
+        for value in node.values():
+            yield from tint_sources(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from tint_sources(value)
+
+
+def model_refs(node):
+    if isinstance(node, dict):
+        if node.get("type") in ("minecraft:model", "model") and isinstance(node.get("model"), str):
+            yield node["model"]
+        for value in node.values():
+            yield from model_refs(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from model_refs(value)
+
+
+def check_mod_resources(project, mc):
+    """То, что компилируется, но ломается в игре. Ошибки останавливают сборку, остальное — предупреждения."""
+    res = project / "src/main/resources"
+    errors, warnings = [], []
+
+    if mc >= (1, 21):
+        for old in ("functions", "recipes", "loot_tables", "advancements", "predicates", "structures",
+                    "item_modifiers", "tags/functions", "tags/blocks", "tags/items"):
+            for bad in res.glob(f"data/*/{old}"):
+                errors.append(f"{bad.relative_to(project)}: с 1.21 папка называется в единственном числе")
+
+    for path in sorted(res.glob("assets/*/items/**/*.json")):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        where = path.relative_to(project)
+        for kind, value in tint_sources(data):
+            if isinstance(value, int) and 0 < value <= 0xFFFFFF:
+                errors.append(f"{where}: default={value} у {kind} прозрачный, слой будет невидимым. "
+                              f"Нужно отрицательное ARGB-число: {value - 0x1000000}")
+        namespaces = {p.name for p in (res / "assets").iterdir()} - {"minecraft"}
+        for ref in model_refs(data):
+            space, name = ref.split(":", 1) if ":" in ref else ("minecraft", ref)
+            if space in namespaces and not (res / "assets" / space / "models" / f"{name}.json").is_file():
+                errors.append(f"{where}: нет модели assets/{space}/models/{name}.json")
+
+    keys = set()
+    for path in sorted((project / "src/main/java").rglob("*.java")):
+        text = path.read_text(encoding="utf-8")
+        keys.update(re.findall(r'Component\.translatable\(\s*"([^"]+)"\s*[,)]', text))
+        client = re.search(r"^import\s+(net\.minecraft\.client\.|net\.fabricmc\.fabric\.api\.client\.)", text, re.M)
+        if client and "client" not in path.relative_to(project / "src/main/java").parts[:-1]:
+            warnings.append(f"{path.name}: клиентский импорт вне пакета client/ (выделенный сервер может упасть)")
+
+    mod_ids = {p.name for p in (res / "assets").iterdir()} - {"minecraft"} if (res / "assets").is_dir() else set()
+    own = {k for k in keys if any(m in k.split(".") for m in mod_ids)}
+    for lang in sorted(res.glob("assets/*/lang/*.json")):
+        missing = sorted(own - set(json.loads(lang.read_text(encoding="utf-8"))))
+        if missing:
+            warnings.append(f"{lang.name}: нет перевода для {', '.join(missing[:8])}")
+
+    for note in warnings:
+        print(f"::warning::{note}")
+    if errors:
+        fail("\n".join(errors))
+
+
 def main(project_arg):
     project = (ROOT / project_arg).resolve()
     bundle = project.parent / f"{project.name}.txt"
@@ -217,6 +294,7 @@ def main(project_arg):
         mc = mc_tuple(version) if version else (1, 21)
         out["java"] = int(props.get("java_version") or java_for(mc))
         if kind in ("fabric", "neoforge"):
+            check_mod_resources(project, mc)
             apply_autofix(project, mc, bundled)
         out["gradle"] = props.get("gradle_version") or VERSIONS["gradle"]
 
