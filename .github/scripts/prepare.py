@@ -7,6 +7,8 @@ import sys
 import urllib.request
 from pathlib import Path
 
+import autofix
+
 ROOT = Path(__file__).resolve().parents[2]
 VERSIONS = json.loads((ROOT / "templates/versions.json").read_text(encoding="utf-8"))
 
@@ -121,6 +123,32 @@ def unpack_bundle(bundle, project):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text, encoding="utf-8")
     print(f"Распаковано файлов из {bundle.name}: {len(files)}")
+    return list(files)
+
+
+def apply_autofix(project, mc, bundled):
+    """Чинит известные ошибки Gemini. Для проекта-файла сохраняет исправленную версию в Artifacts."""
+    total = []
+    for path in sorted((project / "src").rglob("*.java")):
+        text, notes = autofix.fix(path.read_text(encoding="utf-8"), mc)
+        if notes:
+            path.write_text(text, encoding="utf-8")
+            total += [f"{path.name}: {note}" for note in notes]
+    if not total:
+        return
+    for note in total:
+        print(f"::warning::Исправлено автоматически — {note}")
+    if bundled:
+        out = ROOT / "release_output"
+        out.mkdir(exist_ok=True)
+        text = "".join(f"=== FILE: {name} ===\n" + (project / name).read_text(encoding="utf-8") for name in bundled)
+        (out / f"{project.name}.fixed.txt").write_text(text + "=== END ===\n", encoding="utf-8")
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
+            fh.write(f"### {project.name}: исправлено автоматически\n\n" + "".join(f"- {n}\n" for n in total))
+            if bundled:
+                fh.write(f"\nИсправленный файл `{project.name}.fixed.txt` лежит в Artifacts: "
+                         "прикрепляй к Gemini именно его.\n")
 
 
 def detect_kind(project):
@@ -173,8 +201,7 @@ def check_sources(project, kind):
 def main(project_arg):
     project = (ROOT / project_arg).resolve()
     bundle = project.parent / f"{project.name}.txt"
-    if bundle.is_file():
-        unpack_bundle(bundle, project)
+    bundled = unpack_bundle(bundle, project) if bundle.is_file() else None
     if not project.is_dir():
         fail(f"Нет папки {project_arg}")
     kind = detect_kind(project)
@@ -189,6 +216,8 @@ def main(project_arg):
             fail(f"{project.name}: добавь minecraft_version=... в gradle.properties")
         mc = mc_tuple(version) if version else (1, 21)
         out["java"] = int(props.get("java_version") or java_for(mc))
+        if kind in ("fabric", "neoforge"):
+            apply_autofix(project, mc, bundled)
         out["gradle"] = props.get("gradle_version") or VERSIONS["gradle"]
 
         if not own_build:
