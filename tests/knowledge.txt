@@ -1,0 +1,227 @@
+=== FILE: gradle.properties ===
+mod_id=knowledge
+maven_group=com.example.knowledge
+mod_version=1.0.0
+minecraft_version=26.3
+=== FILE: src/main/resources/fabric.mod.json ===
+{
+  "schemaVersion": 1,
+  "id": "knowledge",
+  "version": "${version}",
+  "environment": "*",
+  "entrypoints": {
+    "main": ["com.example.knowledge.Main"],
+    "client": ["com.example.knowledge.client.ClientMain"]
+  },
+  "depends": {
+    "fabricloader": ">=0.16",
+    "minecraft": "~26.3",
+    "java": ">=25",
+    "fabric-api": "*"
+  }
+}
+=== FILE: src/main/java/com/example/knowledge/MyData.java ===
+package com.example.knowledge;
+
+import com.mojang.serialization.Codec;
+import io.netty.buffer.ByteBuf;
+import net.minecraft.network.codec.ByteBufCodecs;
+import net.minecraft.network.codec.StreamCodec;
+
+public record MyData(int value) {
+    public static final Codec<MyData> CODEC = Codec.INT.xmap(MyData::new, MyData::value);
+    public static final StreamCodec<ByteBuf, MyData> STREAM_CODEC = ByteBufCodecs.VAR_INT.map(MyData::new, MyData::value);
+
+    public static MyData empty() {
+        return new MyData(0);
+    }
+}
+=== FILE: src/main/java/com/example/knowledge/SyncPayload.java ===
+package com.example.knowledge;
+
+import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.codec.StreamCodec;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+import net.minecraft.resources.Identifier;
+
+public record SyncPayload(int value) implements CustomPacketPayload {
+    public static final CustomPacketPayload.Type<SyncPayload> TYPE =
+            new CustomPacketPayload.Type<>(Identifier.fromNamespaceAndPath("knowledge", "sync"));
+    public static final StreamCodec<RegistryFriendlyByteBuf, SyncPayload> STREAM_CODEC = StreamCodec.of(
+            (buf, p) -> buf.writeVarInt(p.value()),
+            buf -> new SyncPayload(buf.readVarInt()));
+
+    @Override
+    public Type<? extends CustomPacketPayload> type() {
+        return TYPE;
+    }
+}
+=== FILE: src/main/java/com/example/knowledge/Main.java ===
+package com.example.knowledge;
+
+import java.util.function.Function;
+import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.attachment.v1.AttachmentRegistry;
+import net.fabricmc.fabric.api.attachment.v1.AttachmentSyncPredicate;
+import net.fabricmc.fabric.api.attachment.v1.AttachmentType;
+import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.fabricmc.fabric.api.creativetab.v1.CreativeModeTabEvents;
+import net.fabricmc.fabric.api.entity.event.v1.ServerEntityLevelChangeEvents;
+import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.fabric.api.event.player.UseBlockCallback;
+import net.fabricmc.fabric.api.event.player.UseEntityCallback;
+import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+import net.minecraft.core.Registry;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.util.Prediction;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.CreativeModeTabs;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+
+/** Повторяет примеры из ЧАСТИ 0 knowledge.md. Если это не компилируется, ошибка в базе знаний. */
+public final class Main implements ModInitializer {
+    private static final String MOD_ID = "knowledge";
+
+    public static final AttachmentType<MyData> MY_DATA = AttachmentRegistry.create(
+            Identifier.fromNamespaceAndPath(MOD_ID, "my_data"),
+            builder -> builder
+                    .initializer(MyData::empty)
+                    .persistent(MyData.CODEC)
+                    .copyOnDeath()
+                    .syncWith(MyData.STREAM_CODEC, AttachmentSyncPredicate.all()));
+
+    private static Item registerItem(String name, Function<Item.Properties, Item> factory, Item.Properties properties) {
+        ResourceKey<Item> key = ResourceKey.create(Registries.ITEM, Identifier.fromNamespaceAndPath(MOD_ID, name));
+        return Registry.register(BuiltInRegistries.ITEM, key, factory.apply(properties.setId(key)));
+    }
+
+    @Override
+    public void onInitialize() {
+        Item item = registerItem("thing", Item::new, new Item.Properties());
+        CreativeModeTabEvents.modifyOutputEvent(CreativeModeTabs.TOOLS_AND_UTILITIES).register(output -> output.accept(item));
+
+        PayloadTypeRegistry.clientboundPlay().register(SyncPayload.TYPE, SyncPayload.STREAM_CODEC);
+        CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> { });
+        UseEntityCallback.EVENT.register((player, world, hand, entity, hitResult) -> InteractionResult.PASS);
+        UseBlockCallback.EVENT.register((player, world, hand, hitResult) -> InteractionResult.PASS);
+        ServerTickEvents.START_LEVEL_TICK.register(level -> { });
+        ServerTickEvents.END_LEVEL_TICK.register(level -> { });
+        ServerTickEvents.END_SERVER_TICK.register(server -> { });
+        ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> { });
+        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> { });
+        ServerLivingEntityEvents.AFTER_DEATH.register((entity, damageSource) -> { });
+        ServerEntityLevelChangeEvents.AFTER_PLAYER_CHANGE_LEVEL.register((player, origin, destination) -> { });
+    }
+
+    static void dropItem(Player player, InteractionHand hand) {
+        ItemStack stack = player.getItemInHand(hand).copy();
+        player.setItemInHand(hand, ItemStack.EMPTY);
+        player.drop(stack, false, Prediction.SERVER_ONLY);
+    }
+
+    static void giveBack(Player player, ItemStack stack) {
+        player.getInventory().placeItemBackInInventory(stack, Prediction.SERVER_ONLY);
+    }
+
+    static void misc(ServerPlayer serverPlayer, Entity entity, Component message) {
+        serverPlayer.sendOverlayMessage(message);
+        serverPlayer.sendSystemMessage(message);
+        entity.syncVelocity = true;
+
+        MyData data = serverPlayer.getAttachedOrCreate(MY_DATA);
+        serverPlayer.setAttached(MY_DATA, data);
+        ServerPlayNetworking.send(serverPlayer, new SyncPayload(data.value()));
+
+        MinecraftServer server = serverPlayer.level().getServer();
+        Identifier dimension = serverPlayer.level().dimension().identifier();
+        double x = entity.getX();
+        double y = entity.getY();
+        double z = entity.getZ();
+        serverPlayer.level().playSound(null, x, y, z, SoundEvents.LEAD_TIED, SoundSource.PLAYERS, 1.0F, 1.0F);
+        serverPlayer.level().playSound(null, x, y, z, SoundEvents.LEAD_BREAK, SoundSource.PLAYERS, 1.0F, 1.0F);
+        serverPlayer.level().playSound(null, x, y, z, SoundEvents.LEAD_UNTIED, SoundSource.PLAYERS, 1.0F, 1.0F);
+    }
+}
+=== FILE: src/main/java/com/example/knowledge/client/MyLayer.java ===
+package com.example.knowledge.client;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import net.minecraft.client.model.player.PlayerModel;
+import net.minecraft.client.renderer.SubmitNodeCollector;
+import net.minecraft.client.renderer.entity.RenderLayerParent;
+import net.minecraft.client.renderer.entity.layers.RenderLayer;
+import net.minecraft.client.renderer.entity.state.AvatarRenderState;
+
+public class MyLayer extends RenderLayer<AvatarRenderState, PlayerModel> {
+    public MyLayer(RenderLayerParent<AvatarRenderState, PlayerModel> parent) {
+        super(parent);
+    }
+
+    @Override
+    public void submit(PoseStack poseStack, SubmitNodeCollector collector, int light, AvatarRenderState state, float yRot, float xRot) {
+        poseStack.pushPose();
+        getParentModel().head.translateAndRotate(poseStack);
+        poseStack.popPose();
+    }
+}
+=== FILE: src/main/java/com/example/knowledge/client/ClientMain.java ===
+package com.example.knowledge.client;
+
+import com.example.knowledge.SyncPayload;
+import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
+import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+import net.fabricmc.fabric.api.client.rendering.v1.LivingEntityRenderLayerRegistrationCallback;
+import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.entity.player.AvatarRenderer;
+import net.minecraft.client.renderer.rendertype.RenderTypes;
+import net.minecraft.client.renderer.texture.OverlayTexture;
+import net.minecraft.core.BlockPos;
+import net.minecraft.resources.Identifier;
+import net.minecraft.util.LightCoordsUtil;
+import net.minecraft.world.phys.Vec3;
+
+public final class ClientMain implements ClientModInitializer {
+    @Override
+    public void onInitializeClient() {
+        ClientPlayNetworking.registerGlobalReceiver(SyncPayload.TYPE, (payload, context) -> { });
+
+        LivingEntityRenderLayerRegistrationCallback.EVENT.register((entityType, renderer, helper, context) -> {
+            if (renderer instanceof AvatarRenderer<?> avatar) helper.register(new MyLayer(avatar));
+        });
+
+        LevelRenderEvents.COLLECT_SUBMITS.register(context -> {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc.level == null) return;
+            Vec3 camera = context.levelState().cameraRenderState.pos;
+            int light = LightCoordsUtil.getLightCoords(mc.level, BlockPos.containing(camera));
+            int repacked = LightCoordsUtil.pack(LightCoordsUtil.block(light), LightCoordsUtil.sky(light));
+            context.submitNodeCollector().submitCustomGeometry(context.poseStack(),
+                    RenderTypes.entityCutout(Identifier.withDefaultNamespace("textures/block/white_wool.png")),
+                    (pose, consumer) -> consumer.addVertex(pose, 0, 0, 0)
+                            .setColor(1.0F, 1.0F, 1.0F, 1.0F).setUv(0, 0)
+                            .setOverlay(OverlayTexture.NO_OVERLAY).setLight(repacked).setNormal(pose, 0, 1, 0));
+        });
+
+        float partialTick = Minecraft.getInstance().getDeltaTracker().getGameTimeDeltaPartialTick(false);
+        RenderTypes.entityCutoutCull(Identifier.withDefaultNamespace("textures/block/white_wool.png"));
+    }
+}
+=== END ===
