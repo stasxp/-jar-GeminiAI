@@ -373,11 +373,10 @@ import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.player.Inventory;
-import net.minecraft.world.entity.player.Prediction;
+import net.minecraft.util.Prediction;
 import net.minecraft.world.item.ItemStack;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.Iterator;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -562,7 +561,7 @@ public final class CollarManager {
             return;
         }
         long now = System.currentTimeMillis();
-        Iterator> it = PENDING_REQUESTS.entrySet().iterator();
+        var it = PENDING_REQUESTS.entrySet().iterator();
         while (it.hasNext()) {
             Map.Entry<UUID, PendingRequest> entry = it.next();
             PendingRequest req = entry.getValue();
@@ -636,7 +635,6 @@ import net.minecraft.world.phys.Vec3;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -869,7 +867,7 @@ public final class LeashManager {
         tickCounter++;
         boolean spawnParticles = (tickCounter % 2 == 0);
 
-        Iterator> it = ACTIVE_LEASHES.entrySet().iterator();
+        var it = ACTIVE_LEASHES.entrySet().iterator();
         while (it.hasNext()) {
             Map.Entry<UUID, LeashLink> entry = it.next();
             LeashLink link = entry.getValue();
@@ -998,7 +996,7 @@ public final class LeashManager {
         }
 
         target.setDeltaMovement(vel);
-        target.hurtMarked = true;
+        target.syncVelocity = true;
     }
 
     private static void renderRopeParticles(ServerLevel level, Vec3 start, Vec3 end, double distance, double allowedLength) {
@@ -1080,7 +1078,7 @@ public final class LeashManager {
     }
 
     private static void releaseAllOwnedBy(UUID ownerUuid, MinecraftServer server, boolean includeFenceTied) {
-        Iterator> it = ACTIVE_LEASHES.entrySet().iterator();
+        var it = ACTIVE_LEASHES.entrySet().iterator();
         while (it.hasNext()) {
             LeashLink link = it.next().getValue();
             if (link.ownerUuid().equals(ownerUuid) && (includeFenceTied || !link.isTiedToFence())) {
