@@ -1,7 +1,7 @@
 === FILE: gradle.properties ===
 mod_id=collar
 maven_group=com.stasxp.collar
-mod_version=0.3.0
+mod_version=0.4.0
 minecraft_version=26.3
 java_version=25
 === FILE: src/main/resources/fabric.mod.json ===
@@ -39,6 +39,7 @@ import com.stasxp.collar.command.CollarCommand;
 import com.stasxp.collar.config.CollarConfig;
 import com.stasxp.collar.data.ModAttachments;
 import com.stasxp.collar.leash.LeashManager;
+import com.stasxp.collar.network.ModNetworking;
 import com.stasxp.collar.registry.ModItems;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
@@ -74,6 +75,7 @@ public class CollarMod implements ModInitializer {
         CollarConfig.load();
         ModItems.register();
         ModAttachments.register();
+        ModNetworking.registerPayloads();
 
         UseEntityCallback.EVENT.register((player, world, hand, entity, hitResult) -> {
             if (hand != InteractionHand.MAIN_HAND) {
@@ -175,6 +177,10 @@ public class CollarMod implements ModInitializer {
             LeashManager.tick(server);
         });
 
+        ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
+            LeashManager.syncToPlayer(handler.getPlayer());
+        });
+
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
             ServerPlayer player = handler.getPlayer();
             CollarManager.onPlayerDisconnect(player);
@@ -189,6 +195,7 @@ public class CollarMod implements ModInitializer {
 
         ServerEntityLevelChangeEvents.AFTER_PLAYER_CHANGE_LEVEL.register((player, origin, destination) -> {
             LeashManager.onPlayerChangeLevel(player);
+            LeashManager.syncToPlayer(player);
         });
 
         LOGGER.info("Collar & Leash initialized.");
@@ -271,8 +278,10 @@ import com.mojang.serialization.codecs.RecordCodecBuilder;
 import com.stasxp.collar.registry.ModItems;
 import net.minecraft.core.UUIDUtil;
 import net.minecraft.core.component.DataComponents;
+import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.ComponentSerialization;
+import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.DyedItemColor;
 
@@ -286,6 +295,8 @@ public record CollarData(
         Optional<DyedItemColor> dyedColor,
         Optional<Component> customName
 ) {
+    public static final int DEFAULT_COLOR_RGB = 0xA06540;
+
     public static final Codec<CollarData> CODEC = RecordCodecBuilder.create(instance -> instance.group(
             Codec.BOOL.optionalFieldOf("worn", false).forGetter(CollarData::worn),
             UUIDUtil.CODEC.optionalFieldOf("owner_uuid").forGetter(CollarData::ownerUuid),
@@ -293,6 +304,33 @@ public record CollarData(
             DyedItemColor.CODEC.optionalFieldOf("dyed_color").forGetter(CollarData::dyedColor),
             ComponentSerialization.CODEC.optionalFieldOf("custom_name").forGetter(CollarData::customName)
     ).apply(instance, CollarData::new));
+
+    public static final StreamCodec<RegistryFriendlyByteBuf, CollarData> STREAM_CODEC = StreamCodec.of(
+            (buf, data) -> {
+                buf.writeBoolean(data.worn());
+                buf.writeBoolean(data.ownerUuid().isPresent());
+                data.ownerUuid().ifPresent(uuid -> UUIDUtil.STREAM_CODEC.encode(buf, uuid));
+                buf.writeUtf(data.ownerName());
+                buf.writeBoolean(data.dyedColor().isPresent());
+                data.dyedColor().ifPresent(color -> DyedItemColor.STREAM_CODEC.encode(buf, color));
+                buf.writeBoolean(data.customName().isPresent());
+                data.customName().ifPresent(name -> ComponentSerialization.TRUSTED_STREAM_CODEC.encode(buf, name));
+            },
+            buf -> {
+                boolean worn = buf.readBoolean();
+                Optional<UUID> ownerUuid = buf.readBoolean()
+                        ? Optional.of(UUIDUtil.STREAM_CODEC.decode(buf))
+                        : Optional.empty();
+                String ownerName = buf.readUtf();
+                Optional<DyedItemColor> dyedColor = buf.readBoolean()
+                        ? Optional.of(DyedItemColor.STREAM_CODEC.decode(buf))
+                        : Optional.empty();
+                Optional<Component> customName = buf.readBoolean()
+                        ? Optional.of(ComponentSerialization.TRUSTED_STREAM_CODEC.decode(buf))
+                        : Optional.empty();
+                return new CollarData(worn, ownerUuid, ownerName, dyedColor, customName);
+            }
+    );
 
     public static CollarData empty() {
         return new CollarData(false, Optional.empty(), "", Optional.empty(), Optional.empty());
@@ -318,6 +356,10 @@ public record CollarData(
         return isWorn() && ownerUuid.get().equals(uuid);
     }
 
+    public int getColorRgb() {
+        return dyedColor.map(DyedItemColor::rgb).orElse(DEFAULT_COLOR_RGB);
+    }
+
     public ItemStack toItemStack() {
         ItemStack stack = new ItemStack(ModItems.COLLAR);
         dyedColor.ifPresent(color -> stack.set(DataComponents.DYED_COLOR, color));
@@ -330,6 +372,7 @@ package com.stasxp.collar.data;
 
 import com.stasxp.collar.CollarMod;
 import net.fabricmc.fabric.api.attachment.v1.AttachmentRegistry;
+import net.fabricmc.fabric.api.attachment.v1.AttachmentSyncPredicate;
 import net.fabricmc.fabric.api.attachment.v1.AttachmentType;
 import net.minecraft.world.entity.player.Player;
 
@@ -340,6 +383,7 @@ public final class ModAttachments {
                     .initializer(CollarData::empty)
                     .persistent(CollarData.CODEC)
                     .copyOnDeath()
+                    .syncWith(CollarData.STREAM_CODEC, AttachmentSyncPredicate.all())
     );
 
     private ModAttachments() {
@@ -357,6 +401,100 @@ public final class ModAttachments {
         player.setAttached(COLLAR_DATA, data);
     }
 }
+=== FILE: src/main/java/com/stasxp/collar/network/LeashSyncPayload.java ===
+package com.stasxp.collar.network;
+
+import com.stasxp.collar.CollarMod;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.UUIDUtil;
+import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.codec.StreamCodec;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+import net.minecraft.resources.Identifier;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+public record LeashSyncPayload(List<LeashEntry> entries) implements CustomPacketPayload {
+    public static final CustomPacketPayload.Type<LeashSyncPayload> TYPE =
+            new CustomPacketPayload.Type<>(CollarMod.id("leash_sync"));
+
+    public static final StreamCodec<RegistryFriendlyByteBuf, LeashSyncPayload> STREAM_CODEC = StreamCodec.of(
+            (buf, payload) -> {
+                List<LeashEntry> list = payload.entries();
+                buf.writeVarInt(list.size());
+                for (LeashEntry entry : list) {
+                    UUIDUtil.STREAM_CODEC.encode(buf, entry.targetUuid());
+                    UUIDUtil.STREAM_CODEC.encode(buf, entry.ownerUuid());
+                    buf.writeBoolean(entry.tiedToFence());
+                    if (entry.tiedToFence()) {
+                        BlockPos.STREAM_CODEC.encode(buf, entry.fencePos());
+                    }
+                    Identifier.STREAM_CODEC.encode(buf, entry.dimensionId());
+                    buf.writeDouble(entry.length());
+                }
+            },
+            buf -> {
+                int count = buf.readVarInt();
+                List<LeashEntry> list = new ArrayList<>(count);
+                for (int i = 0; i < count; i++) {
+                    UUID targetUuid = UUIDUtil.STREAM_CODEC.decode(buf);
+                    UUID ownerUuid = UUIDUtil.STREAM_CODEC.decode(buf);
+                    boolean tiedToFence = buf.readBoolean();
+                    BlockPos fencePos = tiedToFence ? BlockPos.STREAM_CODEC.decode(buf) : BlockPos.ZERO;
+                    Identifier dimensionId = Identifier.STREAM_CODEC.decode(buf);
+                    double length = buf.readDouble();
+                    list.add(new LeashEntry(targetUuid, ownerUuid, tiedToFence, fencePos, dimensionId, length));
+                }
+                return new LeashSyncPayload(List.copyOf(list));
+            }
+    );
+
+    public record LeashEntry(
+            UUID targetUuid,
+            UUID ownerUuid,
+            boolean tiedToFence,
+            BlockPos fencePos,
+            Identifier dimensionId,
+            double length
+    ) {
+    }
+
+    @Override
+    public Type<? extends CustomPacketPayload> type() {
+        return TYPE;
+    }
+}
+=== FILE: src/main/java/com/stasxp/collar/network/ModNetworking.java ===
+package com.stasxp.collar.network;
+
+import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
+
+import java.util.List;
+
+public final class ModNetworking {
+    private ModNetworking() {
+    }
+
+    public static void registerPayloads() {
+        PayloadTypeRegistry.clientboundPlay().register(LeashSyncPayload.TYPE, LeashSyncPayload.STREAM_CODEC);
+    }
+
+    public static void syncToPlayer(ServerPlayer player, List<LeashSyncPayload.LeashEntry> entries) {
+        ServerPlayNetworking.send(player, new LeashSyncPayload(entries));
+    }
+
+    public static void broadcastToAll(MinecraftServer server, List<LeashSyncPayload.LeashEntry> entries) {
+        LeashSyncPayload payload = new LeashSyncPayload(entries);
+        for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+            ServerPlayNetworking.send(player, payload);
+        }
+    }
+}
 === FILE: src/main/java/com/stasxp/collar/collar/CollarManager.java ===
 package com.stasxp.collar.collar;
 
@@ -366,18 +504,21 @@ import com.stasxp.collar.data.ModAttachments;
 import com.stasxp.collar.leash.LeashManager;
 import com.stasxp.collar.registry.ModItems;
 import net.minecraft.ChatFormatting;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
+import net.minecraft.util.Prediction;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.player.Inventory;
-import net.minecraft.util.Prediction;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.component.DyedItemColor;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -546,14 +687,33 @@ public final class CollarManager {
         );
 
         data.ownerUuid().ifPresent(ownerUuid -> {
-            ServerPlayer owner = wearer.level().getServer().getPlayerList().getPlayer(ownerUuid);
-            if (owner != null) {
-                owner.sendOverlayMessage(
-                        Component.translatable("message.collar.removed_notify_owner", wearer.getDisplayName())
-                                .withStyle(ChatFormatting.YELLOW)
-                );
+            if (!ownerUuid.equals(wearer.getUUID())) {
+                ServerPlayer owner = wearer.level().getServer().getPlayerList().getPlayer(ownerUuid);
+                if (owner != null) {
+                    owner.sendOverlayMessage(
+                            Component.translatable("message.collar.removed_notify_owner", wearer.getDisplayName())
+                                    .withStyle(ChatFormatting.YELLOW)
+                    );
+                }
             }
         });
+    }
+
+    public static void equipForTest(ServerPlayer player) {
+        ItemStack heldCollar = findCollarStack(player);
+        CollarData data;
+        if (!heldCollar.isEmpty()) {
+            data = CollarData.fromItemStack(heldCollar, player.getUUID(), player.getScoreboardName());
+        } else {
+            data = new CollarData(
+                    true,
+                    Optional.of(player.getUUID()),
+                    player.getScoreboardName(),
+                    Optional.of(new DyedItemColor(0xB02E26)),
+                    Optional.empty()
+            );
+        }
+        ModAttachments.setCollar(player, data);
     }
 
     public static void tick(MinecraftServer server) {
@@ -618,10 +778,12 @@ package com.stasxp.collar.leash;
 import com.stasxp.collar.config.CollarConfig;
 import com.stasxp.collar.data.CollarData;
 import com.stasxp.collar.data.ModAttachments;
+import com.stasxp.collar.network.LeashSyncPayload;
+import com.stasxp.collar.network.ModNetworking;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -629,7 +791,6 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.tags.BlockTags;
-import net.minecraft.util.Mth;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
 import org.jetbrains.annotations.Nullable;
@@ -646,8 +807,6 @@ public final class LeashManager {
 
     private static final Map<UUID, LeashLink> ACTIVE_LEASHES = new ConcurrentHashMap<>();
     private static final Map<UUID, Double> OWNER_LENGTHS = new ConcurrentHashMap<>();
-
-    private static int tickCounter = 0;
 
     public record LeashLink(
             UUID targetUuid,
@@ -684,11 +843,17 @@ public final class LeashManager {
 
         OWNER_LENGTHS.put(owner.getUUID(), next);
 
+        boolean changed = false;
         for (Map.Entry<UUID, LeashLink> entry : ACTIVE_LEASHES.entrySet()) {
             LeashLink link = entry.getValue();
             if (!link.isTiedToFence() && link.ownerUuid().equals(owner.getUUID())) {
                 entry.setValue(new LeashLink(link.targetUuid(), link.ownerUuid(), null, null, next));
+                changed = true;
             }
+        }
+
+        if (changed) {
+            syncAll(owner.level().getServer());
         }
 
         int displayBlocks = (int) Math.round(next);
@@ -718,9 +883,11 @@ public final class LeashManager {
             return;
         }
 
+        MinecraftServer server = owner.level().getServer();
         LeashLink existing = ACTIVE_LEASHES.get(target.getUUID());
         if (existing != null && !existing.isTiedToFence() && existing.ownerUuid().equals(owner.getUUID())) {
             ACTIVE_LEASHES.remove(target.getUUID());
+            syncAll(server);
             playLeashSound(owner, target, true);
             owner.sendOverlayMessage(
                     Component.translatable("message.collar.unleashed_owner", target.getDisplayName())
@@ -743,6 +910,7 @@ public final class LeashManager {
 
         double length = getSelectedLength(owner.getUUID());
         ACTIVE_LEASHES.put(target.getUUID(), new LeashLink(target.getUUID(), owner.getUUID(), null, null, length));
+        syncAll(server);
         playLeashSound(owner, target, false);
 
         int displayBlocks = (int) Math.round(length);
@@ -793,6 +961,7 @@ public final class LeashManager {
                     nearestHeldTarget.getUUID(),
                     new LeashLink(nearestHeldTarget.getUUID(), player.getUUID(), fencePos.immutable(), dimension, nearestHeldLink.length())
             );
+            syncAll(server);
             player.level().playSound(null, fencePos.getX() + 0.5, fencePos.getY() + 0.5, fencePos.getZ() + 0.5,
                     SoundEvents.LEAD_TIED, SoundSource.PLAYERS, 1.0F, 1.0F);
             player.sendOverlayMessage(
@@ -848,7 +1017,9 @@ public final class LeashManager {
             }
         }
 
-        if (!untiedAny && sawForeign) {
+        if (untiedAny) {
+            syncAll(server);
+        } else if (sawForeign) {
             player.sendOverlayMessage(
                     Component.translatable("message.collar.fence_not_owner")
                             .withStyle(ChatFormatting.RED)
@@ -859,14 +1030,23 @@ public final class LeashManager {
         return untiedAny || holdingLeash;
     }
 
+    public static void bindToFenceForTest(ServerPlayer player, BlockPos fencePos) {
+        double length = getSelectedLength(player.getUUID());
+        ACTIVE_LEASHES.put(
+                player.getUUID(),
+                new LeashLink(player.getUUID(), player.getUUID(), fencePos.immutable(), player.level().dimension(), length)
+        );
+        syncAll(player.level().getServer());
+        player.level().playSound(null, fencePos.getX() + 0.5, fencePos.getY() + 0.5, fencePos.getZ() + 0.5,
+                SoundEvents.LEAD_TIED, SoundSource.PLAYERS, 1.0F, 1.0F);
+    }
+
     public static void tick(MinecraftServer server) {
         if (ACTIVE_LEASHES.isEmpty()) {
             return;
         }
 
-        tickCounter++;
-        boolean spawnParticles = (tickCounter % 2 == 0);
-
+        boolean dirty = false;
         var it = ACTIVE_LEASHES.entrySet().iterator();
         while (it.hasNext()) {
             Map.Entry<UUID, LeashLink> entry = it.next();
@@ -875,18 +1055,21 @@ public final class LeashManager {
             ServerPlayer target = server.getPlayerList().getPlayer(link.targetUuid());
             if (target == null || !target.isAlive()) {
                 it.remove();
+                dirty = true;
                 continue;
             }
 
             CollarData collar = ModAttachments.getCollar(target);
             if (!collar.isOwnedBy(link.ownerUuid())) {
                 it.remove();
+                dirty = true;
                 breakLeashVisualAndNotify(target, server.getPlayerList().getPlayer(link.ownerUuid()), "message.collar.leash_snapped");
                 continue;
             }
 
             if (target.isPassenger()) {
                 it.remove();
+                dirty = true;
                 ServerPlayer owner = server.getPlayerList().getPlayer(link.ownerUuid());
                 target.level().playSound(null, target.getX(), target.getY(), target.getZ(),
                         SoundEvents.LEAD_UNTIED, SoundSource.PLAYERS, 0.9F, 1.0F);
@@ -894,7 +1077,7 @@ public final class LeashManager {
                         Component.translatable("message.collar.leash_detached_vehicle")
                                 .withStyle(ChatFormatting.YELLOW)
                 );
-                if (owner != null) {
+                if (owner != null && !owner.getUUID().equals(target.getUUID())) {
                     owner.sendOverlayMessage(
                             Component.translatable("message.collar.leash_detached_vehicle_owner", target.getDisplayName())
                                     .withStyle(ChatFormatting.YELLOW)
@@ -913,11 +1096,13 @@ public final class LeashManager {
                 ResourceKey<Level> fenceDim = link.fenceDimension();
                 if (fencePos == null || fenceDim == null || !targetLevel.dimension().equals(fenceDim)) {
                     it.remove();
+                    dirty = true;
                     breakLeashVisualAndNotify(target, owner, "message.collar.leash_snapped");
                     continue;
                 }
                 if (!targetLevel.isLoaded(fencePos) || !targetLevel.getBlockState(fencePos).is(BlockTags.FENCES)) {
                     it.remove();
+                    dirty = true;
                     breakLeashVisualAndNotify(target, owner, "message.collar.leash_snapped");
                     continue;
                 }
@@ -925,6 +1110,7 @@ public final class LeashManager {
             } else {
                 if (owner == null || !owner.isAlive() || !owner.level().dimension().equals(targetLevel.dimension())) {
                     it.remove();
+                    dirty = true;
                     breakLeashVisualAndNotify(target, owner, "message.collar.leash_snapped");
                     continue;
                 }
@@ -937,6 +1123,7 @@ public final class LeashManager {
 
             if (distance > breakDistance) {
                 it.remove();
+                dirty = true;
                 breakLeashVisualAndNotify(target, owner, "message.collar.leash_snapped");
                 continue;
             }
@@ -944,10 +1131,10 @@ public final class LeashManager {
             if (distance > link.length() && distance > 1.0E-4) {
                 applySmoothPull(target, delta, distance, link.length());
             }
+        }
 
-            if (spawnParticles) {
-                renderRopeParticles(targetLevel, sourceAnchor, targetAnchor, distance, link.length());
-            }
+        if (dirty) {
+            syncAll(server);
         }
     }
 
@@ -999,26 +1186,13 @@ public final class LeashManager {
         target.syncVelocity = true;
     }
 
-    private static void renderRopeParticles(ServerLevel level, Vec3 start, Vec3 end, double distance, double allowedLength) {
-        int steps = Mth.clamp((int) Math.ceil(distance * 4.0), 3, 48);
-        double sag = Math.max(0.0, (allowedLength - distance) * 0.12);
-
-        for (int i = 1; i < steps; i++) {
-            double t = (double) i / (double) steps;
-            double x = Mth.lerp(t, start.x, end.x);
-            double y = Mth.lerp(t, start.y, end.y) - (sag * 4.0 * t * (1.0 - t));
-            double z = Mth.lerp(t, start.z, end.z);
-            level.sendParticles(ParticleTypes.CRIT, x, y, z, 1, 0.0, 0.0, 0.0, 0.0);
-        }
-    }
-
     private static void breakLeashVisualAndNotify(ServerPlayer target, @Nullable ServerPlayer owner, String messageKey) {
         target.level().playSound(null, target.getX(), target.getY(), target.getZ(),
                 SoundEvents.LEAD_BREAK, SoundSource.PLAYERS, 1.0F, 1.0F);
         target.sendOverlayMessage(
                 Component.translatable(messageKey).withStyle(ChatFormatting.RED)
         );
-        if (owner != null) {
+        if (owner != null && !owner.getUUID().equals(target.getUUID())) {
             owner.level().playSound(null, owner.getX(), owner.getY(), owner.getZ(),
                     SoundEvents.LEAD_BREAK, SoundSource.PLAYERS, 1.0F, 1.0F);
             owner.sendOverlayMessage(
@@ -1036,53 +1210,78 @@ public final class LeashManager {
     }
 
     public static void onCollarRemoved(ServerPlayer wearer) {
-        ACTIVE_LEASHES.remove(wearer.getUUID());
+        if (ACTIVE_LEASHES.remove(wearer.getUUID()) != null) {
+            syncAll(wearer.level().getServer());
+        }
     }
 
     public static void onPlayerDeath(ServerPlayer player) {
         MinecraftServer server = player.level().getServer();
+        boolean dirty = false;
         LeashLink asTarget = ACTIVE_LEASHES.remove(player.getUUID());
         if (asTarget != null) {
+            dirty = true;
             ServerPlayer owner = server.getPlayerList().getPlayer(asTarget.ownerUuid());
-            if (owner != null) {
+            if (owner != null && !owner.getUUID().equals(player.getUUID())) {
                 owner.sendOverlayMessage(
                         Component.translatable("message.collar.leash_snapped").withStyle(ChatFormatting.RED)
                 );
             }
         }
-        releaseAllOwnedBy(player.getUUID(), server, true);
+        if (releaseAllOwnedBy(player.getUUID(), server, true)) {
+            dirty = true;
+        }
+        if (dirty) {
+            syncAll(server);
+        }
     }
 
     public static void onPlayerDisconnect(ServerPlayer player, MinecraftServer server) {
         OWNER_LENGTHS.remove(player.getUUID());
+        boolean dirty = false;
         LeashLink asTarget = ACTIVE_LEASHES.remove(player.getUUID());
         if (asTarget != null) {
+            dirty = true;
             ServerPlayer owner = server.getPlayerList().getPlayer(asTarget.ownerUuid());
-            if (owner != null) {
+            if (owner != null && !owner.getUUID().equals(player.getUUID())) {
                 owner.sendOverlayMessage(
                         Component.translatable("message.collar.leash_snapped").withStyle(ChatFormatting.RED)
                 );
             }
         }
-        releaseAllOwnedBy(player.getUUID(), server, false);
+        if (releaseAllOwnedBy(player.getUUID(), server, false)) {
+            dirty = true;
+        }
+        if (dirty) {
+            syncAll(server);
+        }
     }
 
     public static void onPlayerChangeLevel(ServerPlayer player) {
         MinecraftServer server = player.level().getServer();
+        boolean dirty = false;
         LeashLink asTarget = ACTIVE_LEASHES.remove(player.getUUID());
         if (asTarget != null) {
+            dirty = true;
             ServerPlayer owner = server.getPlayerList().getPlayer(asTarget.ownerUuid());
             breakLeashVisualAndNotify(player, owner, "message.collar.leash_snapped");
         }
-        releaseAllOwnedBy(player.getUUID(), server, false);
+        if (releaseAllOwnedBy(player.getUUID(), server, false)) {
+            dirty = true;
+        }
+        if (dirty) {
+            syncAll(server);
+        }
     }
 
-    private static void releaseAllOwnedBy(UUID ownerUuid, MinecraftServer server, boolean includeFenceTied) {
+    private static boolean releaseAllOwnedBy(UUID ownerUuid, MinecraftServer server, boolean includeFenceTied) {
+        boolean removedAny = false;
         var it = ACTIVE_LEASHES.entrySet().iterator();
         while (it.hasNext()) {
             LeashLink link = it.next().getValue();
             if (link.ownerUuid().equals(ownerUuid) && (includeFenceTied || !link.isTiedToFence())) {
                 it.remove();
+                removedAny = true;
                 ServerPlayer target = server.getPlayerList().getPlayer(link.targetUuid());
                 if (target != null) {
                     target.level().playSound(null, target.getX(), target.getY(), target.getZ(),
@@ -1093,6 +1292,41 @@ public final class LeashManager {
                 }
             }
         }
+        return removedAny;
+    }
+
+    public static void syncToPlayer(ServerPlayer player) {
+        ModNetworking.syncToPlayer(player, buildSnapshot(player.level().getServer()));
+    }
+
+    public static void syncAll(MinecraftServer server) {
+        ModNetworking.broadcastToAll(server, buildSnapshot(server));
+    }
+
+    private static List<LeashSyncPayload.LeashEntry> buildSnapshot(MinecraftServer server) {
+        if (ACTIVE_LEASHES.isEmpty()) {
+            return List.of();
+        }
+        List<LeashSyncPayload.LeashEntry> entries = new ArrayList<>(ACTIVE_LEASHES.size());
+        for (LeashLink link : ACTIVE_LEASHES.values()) {
+            ServerPlayer target = server.getPlayerList().getPlayer(link.targetUuid());
+            if (target == null) {
+                continue;
+            }
+            Identifier dimId = link.fenceDimension() != null
+                    ? link.fenceDimension().identifier()
+                    : target.level().dimension().identifier();
+            BlockPos pos = link.fencePos() != null ? link.fencePos() : BlockPos.ZERO;
+            entries.add(new LeashSyncPayload.LeashEntry(
+                    link.targetUuid(),
+                    link.ownerUuid(),
+                    link.isTiedToFence(),
+                    pos,
+                    dimId,
+                    link.length()
+            ));
+        }
+        return entries;
     }
 
     @Nullable
@@ -1111,8 +1345,13 @@ import com.stasxp.collar.leash.LeashManager;
 import net.minecraft.ChatFormatting;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
+import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.world.phys.Vec3;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -1147,7 +1386,69 @@ public final class CollarCommand {
                             sendInfo(player);
                             return 1;
                         }))
+                .then(Commands.literal("test")
+                        .executes(ctx -> {
+                            ServerPlayer player = ctx.getSource().getPlayerOrException();
+                            return runTest(player);
+                        }))
         );
+    }
+
+    private static int runTest(ServerPlayer player) {
+        if (!player.isCreative()) {
+            player.sendOverlayMessage(
+                    Component.translatable("message.collar.test_creative_only")
+                            .withStyle(ChatFormatting.RED)
+            );
+            return 0;
+        }
+
+        BlockPos nearestFence = findNearestFence(player.level(), player.blockPosition(), player.position(), 5);
+        if (nearestFence == null) {
+            player.sendOverlayMessage(
+                    Component.translatable("message.collar.test_no_fence")
+                            .withStyle(ChatFormatting.RED)
+            );
+            return 0;
+        }
+
+        CollarManager.equipForTest(player);
+        LeashManager.bindToFenceForTest(player, nearestFence);
+
+        int len = (int) Math.round(LeashManager.getSelectedLength(player.getUUID()));
+        player.sendOverlayMessage(
+                Component.translatable("message.collar.test_activated", len)
+                        .withStyle(ChatFormatting.GREEN)
+        );
+        return 1;
+    }
+
+    @Nullable
+    private static BlockPos findNearestFence(ServerLevel level, BlockPos center, Vec3 originPos, int radius) {
+        BlockPos bestPos = null;
+        double bestDistSq = (double) radius * (double) radius;
+        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+
+        for (int dx = -radius; dx <= radius; dx++) {
+            for (int dy = -radius; dy <= radius; dy++) {
+                for (int dz = -radius; dz <= radius; dz++) {
+                    cursor.set(center.getX() + dx, center.getY() + dy, center.getZ() + dz);
+                    if (!level.getBlockState(cursor).is(BlockTags.FENCES)) {
+                        continue;
+                    }
+                    double distSq = originPos.distanceToSqr(
+                            cursor.getX() + 0.5,
+                            cursor.getY() + 0.5,
+                            cursor.getZ() + 0.5
+                    );
+                    if (distSq <= bestDistSq) {
+                        bestDistSq = distSq;
+                        bestPos = cursor.immutable();
+                    }
+                }
+            }
+        }
+        return bestPos;
     }
 
     private static void sendInfo(ServerPlayer player) {
@@ -1250,11 +1551,427 @@ public final class ModItems {
 === FILE: src/main/java/com/stasxp/collar/client/CollarClient.java ===
 package com.stasxp.collar.client;
 
+import com.stasxp.collar.client.render.CollarRenderLayer;
+import com.stasxp.collar.client.render.LeashWorldRenderer;
+import com.stasxp.collar.network.LeashSyncPayload;
 import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+import net.fabricmc.fabric.api.client.rendering.v1.LivingEntityRenderLayerRegistrationCallback;
+import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
+import net.minecraft.client.renderer.entity.player.AvatarRenderer;
 
 public class CollarClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
+        ClientPlayNetworking.registerGlobalReceiver(LeashSyncPayload.TYPE, (payload, context) -> {
+            ClientLeashStorage.update(payload.entries());
+        });
+
+        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
+            ClientLeashStorage.clear();
+        });
+
+        LivingEntityRenderLayerRegistrationCallback.EVENT.register((entityType, entityRenderer, registrationHelper, context) -> {
+            if (entityRenderer instanceof AvatarRenderer<?> avatarRenderer) {
+                registrationHelper.register(new CollarRenderLayer(avatarRenderer));
+            }
+        });
+
+        LevelRenderEvents.COLLECT_SUBMITS.register(LeashWorldRenderer::collectSubmits);
+    }
+}
+=== FILE: src/main/java/com/stasxp/collar/client/ClientLeashStorage.java ===
+package com.stasxp.collar.client;
+
+import com.stasxp.collar.network.LeashSyncPayload;
+
+import java.util.List;
+
+public final class ClientLeashStorage {
+    private static volatile List<LeashSyncPayload.LeashEntry> entries = List.of();
+
+    private ClientLeashStorage() {
+    }
+
+    public static void update(List<LeashSyncPayload.LeashEntry> newEntries) {
+        entries = List.copyOf(newEntries);
+    }
+
+    public static void clear() {
+        entries = List.of();
+    }
+
+    public static List<LeashSyncPayload.LeashEntry> getEntries() {
+        return entries;
+    }
+}
+=== FILE: src/main/java/com/stasxp/collar/client/render/CollarRenderLayer.java ===
+package com.stasxp.collar.client.render;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import com.stasxp.collar.data.CollarData;
+import com.stasxp.collar.data.ModAttachments;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.model.player.PlayerModel;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.player.AbstractClientPlayer;
+import net.minecraft.client.renderer.SubmitNodeCollector;
+import net.minecraft.client.renderer.entity.RenderLayerParent;
+import net.minecraft.client.renderer.entity.layers.RenderLayer;
+import net.minecraft.client.renderer.entity.state.AvatarRenderState;
+import net.minecraft.client.renderer.rendertype.RenderTypes;
+import net.minecraft.client.renderer.texture.OverlayTexture;
+import net.minecraft.resources.Identifier;
+import org.jetbrains.annotations.Nullable;
+
+public class CollarRenderLayer extends RenderLayer<AvatarRenderState, PlayerModel> {
+    private static final Identifier COLLAR_TEXTURE =
+            Identifier.withDefaultNamespace("textures/block/white_wool.png");
+
+    public CollarRenderLayer(RenderLayerParent<AvatarRenderState, PlayerModel> parent) {
+        super(parent);
+    }
+
+    @Override
+    public void submit(
+            PoseStack poseStack,
+            SubmitNodeCollector submitNodeCollector,
+            int packedLight,
+            AvatarRenderState renderState,
+            float yRot,
+            float xRot
+    ) {
+        AbstractClientPlayer player = findMatchingPlayer(renderState);
+        if (player == null) {
+            return;
+        }
+
+        CollarData collar = ModAttachments.getCollar(player);
+        if (!collar.isWorn()) {
+            return;
+        }
+
+        int rgb = collar.getColorRgb();
+        float r = ((rgb >> 16) & 0xFF) / 255.0F;
+        float g = ((rgb >> 8) & 0xFF) / 255.0F;
+        float b = (rgb & 0xFF) / 255.0F;
+
+        poseStack.pushPose();
+        // Follow head rotation and crouching offset automatically via the parent head model part.
+        this.getParentModel().head.translateAndRotate(poseStack);
+
+        submitNodeCollector.submitCustomGeometry(
+                poseStack,
+                RenderTypes.entityCutoutNoCull(COLLAR_TEXTURE),
+                (pose, consumer) -> {
+                    // Main collar band wrapped around the base of the head/neck (1 model unit = 1/16 block).
+                    renderBox(
+                            pose, consumer,
+                            -4.35F / 16.0F, -1.35F / 16.0F, -4.35F / 16.0F,
+                            4.35F / 16.0F, 0.25F / 16.0F, 4.35F / 16.0F,
+                            r, g, b, packedLight
+                    );
+                    // Small front ring / buckle accent on the front of the collar.
+                    renderBox(
+                            pose, consumer,
+                            -0.95F / 16.0F, -1.15F / 16.0F, -4.75F / 16.0F,
+                            0.95F / 16.0F, 0.45F / 16.0F, -4.30F / 16.0F,
+                            0.85F, 0.78F, 0.65F, packedLight
+                    );
+                }
+        );
+
+        poseStack.popPose();
+    }
+
+    @Nullable
+    private static AbstractClientPlayer findMatchingPlayer(AvatarRenderState renderState) {
+        ClientLevel level = Minecraft.getInstance().level;
+        if (level == null) {
+            return null;
+        }
+        AbstractClientPlayer best = null;
+        double bestDistSq = 0.04;
+        for (AbstractClientPlayer candidate : level.players()) {
+            double dx = candidate.getX() - renderState.x;
+            double dy = candidate.getY() - renderState.y;
+            double dz = candidate.getZ() - renderState.z;
+            double distSq = dx * dx + dy * dy + dz * dz;
+            if (distSq <= bestDistSq) {
+                bestDistSq = distSq;
+                best = candidate;
+            }
+        }
+        return best;
+    }
+
+    private static void renderBox(
+            PoseStack.Pose pose,
+            VertexConsumer consumer,
+            float minX, float minY, float minZ,
+            float maxX, float maxY, float maxZ,
+            float r, float g, float b,
+            int packedLight
+    ) {
+        // North (-Z)
+        emitQuad(pose, consumer,
+                maxX, minY, minZ,
+                minX, minY, minZ,
+                minX, maxY, minZ,
+                maxX, maxY, minZ,
+                0.0F, 0.0F, -1.0F,
+                r, g, b, packedLight);
+        // South (+Z)
+        emitQuad(pose, consumer,
+                minX, minY, maxZ,
+                maxX, minY, maxZ,
+                maxX, maxY, maxZ,
+                minX, maxY, maxZ,
+                0.0F, 0.0F, 1.0F,
+                r, g, b, packedLight);
+        // West (-X)
+        emitQuad(pose, consumer,
+                minX, minY, minZ,
+                minX, minY, maxZ,
+                minX, maxY, maxZ,
+                minX, maxY, minZ,
+                -1.0F, 0.0F, 0.0F,
+                r, g, b, packedLight);
+        // East (+X)
+        emitQuad(pose, consumer,
+                maxX, minY, maxZ,
+                maxX, minY, minZ,
+                maxX, maxY, minZ,
+                maxX, maxY, maxZ,
+                1.0F, 0.0F, 0.0F,
+                r, g, b, packedLight);
+        // Top (+Y)
+        emitQuad(pose, consumer,
+                minX, maxY, maxZ,
+                maxX, maxY, maxZ,
+                maxX, maxY, minZ,
+                minX, maxY, minZ,
+                0.0F, 1.0F, 0.0F,
+                r, g, b, packedLight);
+        // Bottom (-Y)
+        emitQuad(pose, consumer,
+                minX, minY, minZ,
+                maxX, minY, minZ,
+                maxX, minY, maxZ,
+                minX, minY, maxZ,
+                0.0F, -1.0F, 0.0F,
+                r, g, b, packedLight);
+    }
+
+    private static void emitQuad(
+            PoseStack.Pose pose,
+            VertexConsumer consumer,
+            float x0, float y0, float z0,
+            float x1, float y1, float z1,
+            float x2, float y2, float z2,
+            float x3, float y3, float z3,
+            float nx, float ny, float nz,
+            float r, float g, float b,
+            int packedLight
+    ) {
+        consumer.addVertex(pose, x0, y0, z0)
+                .setColor(r, g, b, 1.0F)
+                .setUv(0.0F, 1.0F)
+                .setOverlay(OverlayTexture.NO_OVERLAY)
+                .setLight(packedLight)
+                .setNormal(pose, nx, ny, nz);
+        consumer.addVertex(pose, x1, y1, z1)
+                .setColor(r, g, b, 1.0F)
+                .setUv(1.0F, 1.0F)
+                .setOverlay(OverlayTexture.NO_OVERLAY)
+                .setLight(packedLight)
+                .setNormal(pose, nx, ny, nz);
+        consumer.addVertex(pose, x2, y2, z2)
+                .setColor(r, g, b, 1.0F)
+                .setUv(1.0F, 0.0F)
+                .setOverlay(OverlayTexture.NO_OVERLAY)
+                .setLight(packedLight)
+                .setNormal(pose, nx, ny, nz);
+        consumer.addVertex(pose, x3, y3, z3)
+                .setColor(r, g, b, 1.0F)
+                .setUv(0.0F, 0.0F)
+                .setOverlay(OverlayTexture.NO_OVERLAY)
+                .setLight(packedLight)
+                .setNormal(pose, nx, ny, nz);
+    }
+}
+=== FILE: src/main/java/com/stasxp/collar/client/render/LeashWorldRenderer.java ===
+package com.stasxp.collar.client.render;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import com.stasxp.collar.client.ClientLeashStorage;
+import com.stasxp.collar.network.LeashSyncPayload;
+import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderContext;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.renderer.LevelRenderer;
+import net.minecraft.client.renderer.LightTexture;
+import net.minecraft.client.renderer.SubmitNodeCollector;
+import net.minecraft.client.renderer.rendertype.RenderTypes;
+import net.minecraft.core.BlockPos;
+import net.minecraft.resources.Identifier;
+import net.minecraft.util.Mth;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.phys.Vec3;
+
+import java.util.List;
+
+public final class LeashWorldRenderer {
+    private static final int SEGMENTS = 24;
+    private static final float ROPE_HALF_WIDTH = 0.025F;
+
+    private LeashWorldRenderer() {
+    }
+
+    public static void collectSubmits(LevelRenderContext context) {
+        List<LeashSyncPayload.LeashEntry> entries = ClientLeashStorage.getEntries();
+        if (entries.isEmpty()) {
+            return;
+        }
+
+        Minecraft mc = Minecraft.getInstance();
+        ClientLevel level = mc.level;
+        if (level == null) {
+            return;
+        }
+
+        float partialTick = mc.getDeltaTracker().getGameTimeDeltaPartialTick(false);
+        Identifier currentDim = level.dimension().identifier();
+        Vec3 cameraPos = context.levelState().cameraRenderState.pos;
+        PoseStack poseStack = context.poseStack();
+        SubmitNodeCollector collector = context.submitNodeCollector();
+
+        for (LeashSyncPayload.LeashEntry entry : entries) {
+            if (!currentDim.equals(entry.dimensionId())) {
+                continue;
+            }
+
+            Player target = level.getPlayerByUUID(entry.targetUuid());
+            if (target == null || !target.isAlive()) {
+                continue;
+            }
+
+            Vec3 startPos;
+            if (entry.tiedToFence()) {
+                startPos = Vec3.atCenterOf(entry.fencePos());
+            } else {
+                Player owner = level.getPlayerByUUID(entry.ownerUuid());
+                if (owner == null || !owner.isAlive()) {
+                    continue;
+                }
+                startPos = owner.getRopeHoldPosition(partialTick);
+            }
+
+            double neckYOffset = target.isCrouching() ? 1.15 : 1.42;
+            Vec3 endPos = target.getPosition(partialTick).add(0.0, neckYOffset, 0.0);
+
+            int startLight = LevelRenderer.getLightColor(level, BlockPos.containing(startPos));
+            int endLight = LevelRenderer.getLightColor(level, BlockPos.containing(endPos));
+
+            double distance = endPos.distanceTo(startPos);
+            double slack = Math.max(0.0, entry.length() - distance);
+            double sagAmount = 0.14 + slack * 0.14;
+
+            Vec3 relStart = startPos.subtract(cameraPos);
+            Vec3 relEnd = endPos.subtract(cameraPos);
+
+            poseStack.pushPose();
+            poseStack.translate(relStart.x, relStart.y, relStart.z);
+
+            float dx = (float) (relEnd.x - relStart.x);
+            float dy = (float) (relEnd.y - relStart.y);
+            float dz = (float) (relEnd.z - relStart.z);
+            float sag = (float) sagAmount;
+
+            collector.submitCustomGeometry(
+                    poseStack,
+                    RenderTypes.leash(),
+                    (pose, consumer) -> renderLeashStrips(pose, consumer, dx, dy, dz, sag, startLight, endLight)
+            );
+
+            poseStack.popPose();
+        }
+    }
+
+    private static void renderLeashStrips(
+            PoseStack.Pose pose,
+            VertexConsumer consumer,
+            float dx,
+            float dy,
+            float dz,
+            float sag,
+            int startLight,
+            int endLight
+    ) {
+        float horizLen = Mth.sqrt(dx * dx + dz * dz);
+        float perpX;
+        float perpZ;
+        if (horizLen > 1.0E-4F) {
+            perpX = (-dz / horizLen) * ROPE_HALF_WIDTH;
+            perpZ = (dx / horizLen) * ROPE_HALF_WIDTH;
+        } else {
+            perpX = ROPE_HALF_WIDTH;
+            perpZ = 0.0F;
+        }
+
+        int startBlockLight = LightTexture.block(startLight);
+        int startSkyLight = LightTexture.sky(startLight);
+        int endBlockLight = LightTexture.block(endLight);
+        int endSkyLight = LightTexture.sky(endLight);
+
+        // First ribbon (horizontal cross-section)
+        for (int i = 0; i <= SEGMENTS; i++) {
+            float t = (float) i / (float) SEGMENTS;
+            int blockLight = (int) Mth.lerp(t, (float) startBlockLight, (float) endBlockLight);
+            int skyLight = (int) Mth.lerp(t, (float) startSkyLight, (float) endSkyLight);
+            int light = LightTexture.pack(blockLight, skyLight);
+
+            float r = (i % 2 == 0) ? 0.50F : 0.35F;
+            float g = (i % 2 == 0) ? 0.40F : 0.28F;
+            float b = (i % 2 == 0) ? 0.30F : 0.21F;
+
+            float x = dx * t;
+            float y = dy * t - sag * 4.0F * t * (1.0F - t);
+            float z = dz * t;
+
+            consumer.addVertex(pose, x - perpX, y, z - perpZ)
+                    .setColor(r, g, b, 1.0F)
+                    .setLight(light);
+            consumer.addVertex(pose, x + perpX, y, z + perpZ)
+                    .setColor(r, g, b, 1.0F)
+                    .setLight(light);
+        }
+
+        // Second perpendicular ribbon (vertical cross-section so rope has 3D thickness from all angles)
+        for (int i = 0; i <= SEGMENTS; i++) {
+            float t = (float) i / (float) SEGMENTS;
+            int blockLight = (int) Mth.lerp(t, (float) startBlockLight, (float) endBlockLight);
+            int skyLight = (int) Mth.lerp(t, (float) startSkyLight, (float) endSkyLight);
+            int light = LightTexture.pack(blockLight, skyLight);
+
+            float r = (i % 2 == 0) ? 0.50F : 0.35F;
+            float g = (i % 2 == 0) ? 0.40F : 0.28F;
+            float b = (i % 2 == 0) ? 0.30F : 0.21F;
+
+            float x = dx * t;
+            float y = dy * t - sag * 4.0F * t * (1.0F - t);
+            float z = dz * t;
+
+            consumer.addVertex(pose, x, y - ROPE_HALF_WIDTH, z)
+                    .setColor(r, g, b, 1.0F)
+                    .setLight(light);
+            consumer.addVertex(pose, x, y + ROPE_HALF_WIDTH, z)
+                    .setColor(r, g, b, 1.0F)
+                    .setLight(light);
+        }
     }
 }
 === FILE: src/main/resources/assets/collar/items/collar.json ===
@@ -1336,7 +2053,10 @@ public class CollarClient implements ClientModInitializer {
   "message.collar.untied_fence_target": "%s untied you from the fence.",
   "message.collar.leash_snapped": "The leash snapped!",
   "message.collar.leash_detached_vehicle": "The leash detached because you boarded a vehicle.",
-  "message.collar.leash_detached_vehicle_owner": "%s's leash detached after boarding a vehicle."
+  "message.collar.leash_detached_vehicle_owner": "%s's leash detached after boarding a vehicle.",
+  "message.collar.test_creative_only": "/collar test is only available in Creative mode.",
+  "message.collar.test_no_fence": "No fence block found within 5 blocks.",
+  "message.collar.test_activated": "Test collar equipped and tied to nearest fence (%s blocks). Use /collar off to remove."
 }
 === FILE: src/main/resources/assets/collar/lang/ru_ru.json ===
 {
@@ -1383,7 +2103,10 @@ public class CollarClient implements ClientModInitializer {
   "message.collar.untied_fence_target": "%s отвязал вас от забора.",
   "message.collar.leash_snapped": "Поводок порвался!",
   "message.collar.leash_detached_vehicle": "Поводок отцепился, так как вы сели в транспорт.",
-  "message.collar.leash_detached_vehicle_owner": "Поводок игрока %s отцепился после посадки в транспорт."
+  "message.collar.leash_detached_vehicle_owner": "Поводок игрока %s отцепился после посадки в транспорт.",
+  "message.collar.test_creative_only": "Команда /collar test доступна только в творческом режиме.",
+  "message.collar.test_no_fence": "В радиусе 5 блоков не найден забор.",
+  "message.collar.test_activated": "Тестовый ошейник надет и привязан к ближайшему забору (%s бл.). Снять: /collar off"
 }
 === FILE: src/main/resources/data/collar/recipe/collar.json ===
 {
