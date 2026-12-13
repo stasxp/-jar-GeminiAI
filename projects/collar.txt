@@ -1624,6 +1624,7 @@ import net.minecraft.client.renderer.entity.state.AvatarRenderState;
 import net.minecraft.client.renderer.rendertype.RenderTypes;
 import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.resources.Identifier;
+import net.minecraft.world.phys.Vec3;
 import org.jetbrains.annotations.Nullable;
 
 public class CollarRenderLayer extends RenderLayer<AvatarRenderState, PlayerModel> {
@@ -1664,7 +1665,7 @@ public class CollarRenderLayer extends RenderLayer<AvatarRenderState, PlayerMode
 
         submitNodeCollector.submitCustomGeometry(
                 poseStack,
-                RenderTypes.entityCutoutNoCull(COLLAR_TEXTURE),
+                RenderTypes.entityCutout(COLLAR_TEXTURE),
                 (pose, consumer) -> {
                     // Main collar band wrapped around the base of the head/neck (1 model unit = 1/16 block).
                     renderBox(
@@ -1694,10 +1695,12 @@ public class CollarRenderLayer extends RenderLayer<AvatarRenderState, PlayerMode
         }
         AbstractClientPlayer best = null;
         double bestDistSq = 0.04;
+        float partialTick = Minecraft.getInstance().getDeltaTracker().getGameTimeDeltaPartialTick(false);
         for (AbstractClientPlayer candidate : level.players()) {
-            double dx = candidate.getX() - renderState.x;
-            double dy = candidate.getY() - renderState.y;
-            double dz = candidate.getZ() - renderState.z;
+            Vec3 position = candidate.getPosition(partialTick);
+            double dx = position.x - renderState.x;
+            double dy = position.y - renderState.y;
+            double dz = position.z - renderState.z;
             double distSq = dx * dx + dy * dy + dz * dz;
             if (distSq <= bestDistSq) {
                 bestDistSq = distSq;
@@ -1812,10 +1815,10 @@ import com.stasxp.collar.network.LeashSyncPayload;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderContext;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
-import net.minecraft.client.renderer.LevelRenderer;
-import net.minecraft.client.renderer.LightTexture;
+import net.minecraft.util.LightCoordsUtil;
 import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.rendertype.RenderTypes;
+import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.Mth;
@@ -1827,6 +1830,8 @@ import java.util.List;
 public final class LeashWorldRenderer {
     private static final int SEGMENTS = 24;
     private static final float ROPE_HALF_WIDTH = 0.025F;
+    private static final Identifier ROPE_TEXTURE =
+            Identifier.withDefaultNamespace("textures/block/white_wool.png");
 
     private LeashWorldRenderer() {
     }
@@ -1873,8 +1878,8 @@ public final class LeashWorldRenderer {
             double neckYOffset = target.isCrouching() ? 1.15 : 1.42;
             Vec3 endPos = target.getPosition(partialTick).add(0.0, neckYOffset, 0.0);
 
-            int startLight = LevelRenderer.getLightColor(level, BlockPos.containing(startPos));
-            int endLight = LevelRenderer.getLightColor(level, BlockPos.containing(endPos));
+            int startLight = LightCoordsUtil.getLightCoords(level, BlockPos.containing(startPos));
+            int endLight = LightCoordsUtil.getLightCoords(level, BlockPos.containing(endPos));
 
             double distance = endPos.distanceTo(startPos);
             double slack = Math.max(0.0, entry.length() - distance);
@@ -1893,7 +1898,7 @@ public final class LeashWorldRenderer {
 
             collector.submitCustomGeometry(
                     poseStack,
-                    RenderTypes.leash(),
+                    RenderTypes.entityCutout(ROPE_TEXTURE),
                     (pose, consumer) -> renderLeashStrips(pose, consumer, dx, dy, dz, sag, startLight, endLight)
             );
 
@@ -1922,56 +1927,54 @@ public final class LeashWorldRenderer {
             perpZ = 0.0F;
         }
 
-        int startBlockLight = LightTexture.block(startLight);
-        int startSkyLight = LightTexture.sky(startLight);
-        int endBlockLight = LightTexture.block(endLight);
-        int endSkyLight = LightTexture.sky(endLight);
+        int startBlockLight = LightCoordsUtil.block(startLight);
+        int startSkyLight = LightCoordsUtil.sky(startLight);
+        int endBlockLight = LightCoordsUtil.block(endLight);
+        int endSkyLight = LightCoordsUtil.sky(endLight);
 
-        // First ribbon (horizontal cross-section)
-        for (int i = 0; i <= SEGMENTS; i++) {
-            float t = (float) i / (float) SEGMENTS;
-            int blockLight = (int) Mth.lerp(t, (float) startBlockLight, (float) endBlockLight);
-            int skyLight = (int) Mth.lerp(t, (float) startSkyLight, (float) endSkyLight);
-            int light = LightTexture.pack(blockLight, skyLight);
+        for (int i = 0; i < SEGMENTS; i++) {
+            float t0 = (float) i / (float) SEGMENTS;
+            float t1 = (float) (i + 1) / (float) SEGMENTS;
+            float x0 = dx * t0;
+            float y0 = dy * t0 - sag * 4.0F * t0 * (1.0F - t0);
+            float z0 = dz * t0;
+            float x1 = dx * t1;
+            float y1 = dy * t1 - sag * 4.0F * t1 * (1.0F - t1);
+            float z1 = dz * t1;
 
-            float r = (i % 2 == 0) ? 0.50F : 0.35F;
-            float g = (i % 2 == 0) ? 0.40F : 0.28F;
-            float b = (i % 2 == 0) ? 0.30F : 0.21F;
+            int light = LightCoordsUtil.pack(
+                    (int) Mth.lerp(t0, (float) startBlockLight, (float) endBlockLight),
+                    (int) Mth.lerp(t0, (float) startSkyLight, (float) endSkyLight));
+            float shade = (i % 2 == 0) ? 1.0F : 0.7F;
 
-            float x = dx * t;
-            float y = dy * t - sag * 4.0F * t * (1.0F - t);
-            float z = dz * t;
+            // Horizontal ribbon
+            vertex(pose, consumer, x0 - perpX, y0, z0 - perpZ, 0.0F, 0.0F, shade, light);
+            vertex(pose, consumer, x0 + perpX, y0, z0 + perpZ, 1.0F, 0.0F, shade, light);
+            vertex(pose, consumer, x1 + perpX, y1, z1 + perpZ, 1.0F, 1.0F, shade, light);
+            vertex(pose, consumer, x1 - perpX, y1, z1 - perpZ, 0.0F, 1.0F, shade, light);
 
-            consumer.addVertex(pose, x - perpX, y, z - perpZ)
-                    .setColor(r, g, b, 1.0F)
-                    .setLight(light);
-            consumer.addVertex(pose, x + perpX, y, z + perpZ)
-                    .setColor(r, g, b, 1.0F)
-                    .setLight(light);
+            // Vertical ribbon, so the rope is visible from any angle
+            vertex(pose, consumer, x0, y0 - ROPE_HALF_WIDTH, z0, 0.0F, 0.0F, shade, light);
+            vertex(pose, consumer, x0, y0 + ROPE_HALF_WIDTH, z0, 1.0F, 0.0F, shade, light);
+            vertex(pose, consumer, x1, y1 + ROPE_HALF_WIDTH, z1, 1.0F, 1.0F, shade, light);
+            vertex(pose, consumer, x1, y1 - ROPE_HALF_WIDTH, z1, 0.0F, 1.0F, shade, light);
         }
+    }
 
-        // Second perpendicular ribbon (vertical cross-section so rope has 3D thickness from all angles)
-        for (int i = 0; i <= SEGMENTS; i++) {
-            float t = (float) i / (float) SEGMENTS;
-            int blockLight = (int) Mth.lerp(t, (float) startBlockLight, (float) endBlockLight);
-            int skyLight = (int) Mth.lerp(t, (float) startSkyLight, (float) endSkyLight);
-            int light = LightTexture.pack(blockLight, skyLight);
-
-            float r = (i % 2 == 0) ? 0.50F : 0.35F;
-            float g = (i % 2 == 0) ? 0.40F : 0.28F;
-            float b = (i % 2 == 0) ? 0.30F : 0.21F;
-
-            float x = dx * t;
-            float y = dy * t - sag * 4.0F * t * (1.0F - t);
-            float z = dz * t;
-
-            consumer.addVertex(pose, x, y - ROPE_HALF_WIDTH, z)
-                    .setColor(r, g, b, 1.0F)
-                    .setLight(light);
-            consumer.addVertex(pose, x, y + ROPE_HALF_WIDTH, z)
-                    .setColor(r, g, b, 1.0F)
-                    .setLight(light);
-        }
+    private static void vertex(
+            PoseStack.Pose pose,
+            VertexConsumer consumer,
+            float x, float y, float z,
+            float u, float v,
+            float shade,
+            int light
+    ) {
+        consumer.addVertex(pose, x, y, z)
+                .setColor(0.50F * shade, 0.38F * shade, 0.26F * shade, 1.0F)
+                .setUv(u, v)
+                .setOverlay(OverlayTexture.NO_OVERLAY)
+                .setLight(light)
+                .setNormal(pose, 0.0F, 1.0F, 0.0F);
     }
 }
 === FILE: src/main/resources/assets/collar/items/collar.json ===
