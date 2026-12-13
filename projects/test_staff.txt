@@ -1,0 +1,336 @@
+=== FILE: gradle.properties ===
+mod_id=test_staff
+maven_group=com.stasxp.test_staff
+mod_version=1.0.0
+minecraft_version=26.3
+=== FILE: src/main/resources/fabric.mod.json ===
+{
+  "schemaVersion": 1,
+  "id": "test_staff",
+  "version": "${version}",
+  "name": "Test Staff",
+  "description": "Adds the dyeable Shepherd's Staff for herding mobs.",
+  "authors": [
+    "stasxp"
+  ],
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "com.stasxp.test_staff.TestStaffMod"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.18.0",
+    "minecraft": "~26.3",
+    "java": ">=25",
+    "fabric-api": "*"
+  }
+}
+=== FILE: src/main/java/com/stasxp/test_staff/TestStaffMod.java ===
+package com.stasxp.test_staff;
+
+import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.creativetab.v1.CreativeModeTabEvents;
+import net.fabricmc.fabric.api.creativetab.v1.FabricCreativeModeTab;
+import net.fabricmc.fabric.api.event.player.UseEntityCallback;
+import net.fabricmc.fabric.api.event.player.UseItemCallback;
+import net.minecraft.core.Registry;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.item.CreativeModeTab;
+import net.minecraft.world.item.CreativeModeTabs;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.phys.Vec3;
+
+import java.util.function.Function;
+
+public class TestStaffMod implements ModInitializer {
+    public static final String MOD_ID = "test_staff";
+
+    public static final Item SHEPHERD_STAFF = registerItem(
+            "shepherd_staff",
+            Item::new,
+            new Item.Properties().stacksTo(1)
+    );
+
+    public static final ResourceKey<CreativeModeTab> STAFF_TAB_KEY = ResourceKey.create(
+            Registries.CREATIVE_MODE_TAB,
+            Identifier.fromNamespaceAndPath(MOD_ID, "main")
+    );
+
+    public static final CreativeModeTab STAFF_TAB = Registry.register(
+            BuiltInRegistries.CREATIVE_MODE_TAB,
+            STAFF_TAB_KEY,
+            FabricCreativeModeTab.builder()
+                    .title(Component.translatable("itemGroup.test_staff.main"))
+                    .icon(() -> new ItemStack(SHEPHERD_STAFF))
+                    .displayItems((parameters, output) -> output.accept(SHEPHERD_STAFF))
+                    .build()
+    );
+
+    private static Item registerItem(String name, Function<Item.Properties, Item> factory, Item.Properties properties) {
+        ResourceKey<Item> key = ResourceKey.create(Registries.ITEM, Identifier.fromNamespaceAndPath(MOD_ID, name));
+        return Registry.register(BuiltInRegistries.ITEM, key, factory.apply(properties.setId(key)));
+    }
+
+    @Override
+    public void onInitialize() {
+        CreativeModeTabEvents.modifyOutputEvent(CreativeModeTabs.TOOLS_AND_UTILITIES)
+                .register(output -> output.accept(SHEPHERD_STAFF));
+
+        UseEntityCallback.EVENT.register((player, world, hand, entity, hitResult) -> {
+            ItemStack stack = player.getItemInHand(hand);
+            if (!stack.is(SHEPHERD_STAFF)) {
+                return InteractionResult.PASS;
+            }
+            if (player.isShiftKeyDown()) {
+                return InteractionResult.PASS;
+            }
+            if (!(entity instanceof Mob mob)) {
+                return InteractionResult.PASS;
+            }
+            if (world.isClientSide()) {
+                return InteractionResult.SUCCESS;
+            }
+
+            Vec3 diff = player.position().subtract(mob.position());
+            Vec3 horizontal = new Vec3(diff.x, 0.0, diff.z);
+            Vec3 pull = horizontal.lengthSqr() > 1.0E-4
+                    ? horizontal.normalize().scale(0.85).add(0.0, 0.32, 0.0)
+                    : new Vec3(0.0, 0.3, 0.0);
+
+            mob.setDeltaMovement(mob.getDeltaMovement().add(pull));
+            mob.syncVelocity = true;
+
+            world.playSound(
+                    null,
+                    mob.getX(),
+                    mob.getY(),
+                    mob.getZ(),
+                    SoundEvents.LEAD_TIED,
+                    SoundSource.PLAYERS,
+                    1.0F,
+                    1.0F
+            );
+
+            player.sendOverlayMessage(mob.getDisplayName());
+            return InteractionResult.SUCCESS;
+        });
+
+        UseItemCallback.EVENT.register((player, world, hand) -> {
+            ItemStack stack = player.getItemInHand(hand);
+            if (!stack.is(SHEPHERD_STAFF) || !player.isShiftKeyDown()) {
+                return InteractionResult.PASS;
+            }
+            if (world.isClientSide()) {
+                return InteractionResult.SUCCESS;
+            }
+
+            ItemStack dropped = stack.copy();
+            player.setItemInHand(hand, ItemStack.EMPTY);
+
+            Vec3 eyePos = player.getEyePosition();
+            Vec3 look = player.getLookAngle();
+            Vec3 spawnPos = eyePos.add(look.scale(0.5)).subtract(0.0, 0.2, 0.0);
+
+            ItemEntity itemEntity = new ItemEntity(world, spawnPos.x, spawnPos.y, spawnPos.z, dropped);
+            itemEntity.setDeltaMovement(look.scale(0.35).add(0.0, 0.15, 0.0));
+            itemEntity.setPickUpDelay(40);
+            world.addFreshEntity(itemEntity);
+
+            return InteractionResult.SUCCESS;
+        });
+    }
+}
+=== FILE: src/main/resources/assets/test_staff/items/shepherd_staff.json ===
+{
+  "model": {
+    "type": "minecraft:model",
+    "model": "test_staff:item/shepherd_staff",
+    "tints": [
+      {
+        "type": "minecraft:dye",
+        "default": 16777215
+      }
+    ]
+  }
+}
+=== FILE: src/main/resources/assets/test_staff/models/item/shepherd_staff.json ===
+{
+  "parent": "minecraft:item/handheld",
+  "textures": {
+    "wood": "minecraft:block/spruce_planks",
+    "wool": "minecraft:block/white_wool"
+  },
+  "elements": [
+    {
+      "from": [1, 1, 7.5],
+      "to": [3, 3, 8.5],
+      "faces": {
+        "north": {"uv": [0, 0, 2, 2], "texture": "#wood"},
+        "south": {"uv": [0, 0, 2, 2], "texture": "#wood"},
+        "east": {"uv": [0, 0, 1, 2], "texture": "#wood"},
+        "west": {"uv": [0, 0, 1, 2], "texture": "#wood"},
+        "up": {"uv": [0, 0, 2, 1], "texture": "#wood"},
+        "down": {"uv": [0, 0, 2, 1], "texture": "#wood"}
+      }
+    },
+    {
+      "from": [2.5, 2.5, 7.5],
+      "to": [4.5, 4.5, 8.5],
+      "faces": {
+        "north": {"uv": [2, 2, 4, 4], "texture": "#wood"},
+        "south": {"uv": [2, 2, 4, 4], "texture": "#wood"},
+        "east": {"uv": [2, 2, 3, 4], "texture": "#wood"},
+        "west": {"uv": [2, 2, 3, 4], "texture": "#wood"},
+        "up": {"uv": [2, 2, 4, 3], "texture": "#wood"},
+        "down": {"uv": [2, 2, 4, 3], "texture": "#wood"}
+      }
+    },
+    {
+      "from": [4, 4, 7.5],
+      "to": [6, 6, 8.5],
+      "faces": {
+        "north": {"uv": [4, 4, 6, 6], "texture": "#wood"},
+        "south": {"uv": [4, 4, 6, 6], "texture": "#wood"},
+        "east": {"uv": [4, 4, 5, 6], "texture": "#wood"},
+        "west": {"uv": [4, 4, 5, 6], "texture": "#wood"},
+        "up": {"uv": [4, 4, 6, 5], "texture": "#wood"},
+        "down": {"uv": [4, 4, 6, 5], "texture": "#wood"}
+      }
+    },
+    {
+      "from": [5.5, 5.5, 7.5],
+      "to": [7.5, 7.5, 8.5],
+      "faces": {
+        "north": {"uv": [6, 6, 8, 8], "texture": "#wood"},
+        "south": {"uv": [6, 6, 8, 8], "texture": "#wood"},
+        "east": {"uv": [6, 6, 7, 8], "texture": "#wood"},
+        "west": {"uv": [6, 6, 7, 8], "texture": "#wood"},
+        "up": {"uv": [6, 6, 8, 7], "texture": "#wood"},
+        "down": {"uv": [6, 6, 8, 7], "texture": "#wood"}
+      }
+    },
+    {
+      "from": [7, 7, 7.5],
+      "to": [9, 9, 8.5],
+      "faces": {
+        "north": {"uv": [8, 8, 10, 10], "texture": "#wood"},
+        "south": {"uv": [8, 8, 10, 10], "texture": "#wood"},
+        "east": {"uv": [8, 8, 9, 10], "texture": "#wood"},
+        "west": {"uv": [8, 8, 9, 10], "texture": "#wood"},
+        "up": {"uv": [8, 8, 10, 9], "texture": "#wood"},
+        "down": {"uv": [8, 8, 10, 9], "texture": "#wood"}
+      }
+    },
+    {
+      "from": [8.5, 8.5, 7.5],
+      "to": [10.5, 10.5, 8.5],
+      "faces": {
+        "north": {"uv": [10, 10, 12, 12], "texture": "#wood"},
+        "south": {"uv": [10, 10, 12, 12], "texture": "#wood"},
+        "east": {"uv": [10, 10, 11, 12], "texture": "#wood"},
+        "west": {"uv": [10, 10, 11, 12], "texture": "#wood"},
+        "up": {"uv": [10, 10, 12, 11], "texture": "#wood"},
+        "down": {"uv": [10, 10, 12, 11], "texture": "#wood"}
+      }
+    },
+    {
+      "from": [10, 10, 7.5],
+      "to": [12, 12, 8.5],
+      "faces": {
+        "north": {"uv": [12, 12, 14, 14], "texture": "#wood"},
+        "south": {"uv": [12, 12, 14, 14], "texture": "#wood"},
+        "east": {"uv": [12, 12, 13, 14], "texture": "#wood"},
+        "west": {"uv": [12, 12, 13, 14], "texture": "#wood"},
+        "up": {"uv": [12, 12, 14, 13], "texture": "#wood"},
+        "down": {"uv": [12, 12, 14, 13], "texture": "#wood"}
+      }
+    },
+    {
+      "from": [11.5, 11.5, 7.25],
+      "to": [14.5, 14.5, 8.75],
+      "faces": {
+        "north": {"uv": [0, 0, 16, 16], "texture": "#wool", "tintindex": 0},
+        "south": {"uv": [0, 0, 16, 16], "texture": "#wool", "tintindex": 0},
+        "east": {"uv": [0, 0, 16, 16], "texture": "#wool", "tintindex": 0},
+        "west": {"uv": [0, 0, 16, 16], "texture": "#wool", "tintindex": 0},
+        "up": {"uv": [0, 0, 16, 16], "texture": "#wool", "tintindex": 0},
+        "down": {"uv": [0, 0, 16, 16], "texture": "#wool", "tintindex": 0}
+      }
+    },
+    {
+      "from": [10.5, 13.5, 7.25],
+      "to": [13.5, 15.5, 8.75],
+      "faces": {
+        "north": {"uv": [0, 0, 16, 16], "texture": "#wool", "tintindex": 0},
+        "south": {"uv": [0, 0, 16, 16], "texture": "#wool", "tintindex": 0},
+        "east": {"uv": [0, 0, 16, 16], "texture": "#wool", "tintindex": 0},
+        "west": {"uv": [0, 0, 16, 16], "texture": "#wool", "tintindex": 0},
+        "up": {"uv": [0, 0, 16, 16], "texture": "#wool", "tintindex": 0},
+        "down": {"uv": [0, 0, 16, 16], "texture": "#wool", "tintindex": 0}
+      }
+    },
+    {
+      "from": [9, 12, 7.25],
+      "to": [11, 14.5, 8.75],
+      "faces": {
+        "north": {"uv": [0, 0, 16, 16], "texture": "#wool", "tintindex": 0},
+        "south": {"uv": [0, 0, 16, 16], "texture": "#wool", "tintindex": 0},
+        "east": {"uv": [0, 0, 16, 16], "texture": "#wool", "tintindex": 0},
+        "west": {"uv": [0, 0, 16, 16], "texture": "#wool", "tintindex": 0},
+        "up": {"uv": [0, 0, 16, 16], "texture": "#wool", "tintindex": 0},
+        "down": {"uv": [0, 0, 16, 16], "texture": "#wool", "tintindex": 0}
+      }
+    }
+  ]
+}
+=== FILE: src/main/resources/assets/test_staff/lang/en_us.json ===
+{
+  "item.test_staff.shepherd_staff": "Shepherd's Staff",
+  "itemGroup.test_staff.main": "Shepherd's Staff"
+}
+=== FILE: src/main/resources/assets/test_staff/lang/ru_ru.json ===
+{
+  "item.test_staff.shepherd_staff": "Посох пастуха",
+  "itemGroup.test_staff.main": "Посох пастуха"
+}
+=== FILE: src/main/resources/data/test_staff/recipe/shepherd_staff.json ===
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "equipment",
+  "pattern": [
+    " W",
+    " S",
+    "S "
+  ],
+  "key": {
+    "W": "#minecraft:wool",
+    "S": "minecraft:stick"
+  },
+  "result": {
+    "id": "test_staff:shepherd_staff",
+    "count": 1
+  }
+}
+=== FILE: src/main/resources/data/test_staff/recipe/dye_shepherd_staff.json ===
+{
+  "type": "minecraft:crafting_dye",
+  "category": "equipment",
+  "dye": "#minecraft:dyes",
+  "target": "test_staff:shepherd_staff",
+  "result": {
+    "id": "test_staff:shepherd_staff"
+  }
+}
+=== END ===
