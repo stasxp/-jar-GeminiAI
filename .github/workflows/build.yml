@@ -73,16 +73,25 @@ jobs:
       - name: Сборка (Gradle)
         if: steps.prep.outputs.tool == 'gradle'
         working-directory: ${{ matrix.dir }}
+        shell: bash
         run: |
           CMD=gradle
           if [ -f gradlew ]; then chmod +x gradlew; CMD=./gradlew; fi
           $CMD build --no-daemon --stacktrace \
-            -Porg.gradle.java.installations.fromEnv=JAVA_HOME_17_X64,JAVA_HOME_21_X64,JAVA_HOME_25_X64
+            -Porg.gradle.java.installations.fromEnv=JAVA_HOME_17_X64,JAVA_HOME_21_X64,JAVA_HOME_25_X64 \
+            2>&1 | tee "$RUNNER_TEMP/build.log"
 
       - name: Сборка (Maven)
         if: steps.prep.outputs.tool == 'maven'
         working-directory: ${{ matrix.dir }}
-        run: mvn -B package
+        shell: bash
+        run: mvn -B package 2>&1 | tee "$RUNNER_TEMP/build.log"
+
+      - name: Отчёт об ошибках для Gemini
+        if: failure() && steps.prep.outputs.tool != 'none'
+        env:
+          PROJECT: ${{ matrix.dir }}
+        run: python3 .github/scripts/report.py "$RUNNER_TEMP/build.log" "$PROJECT"
 
       - name: Собрать результат
         env:
@@ -98,11 +107,12 @@ jobs:
               ! -name "*-plain.jar" ! -name "original-*.jar" -exec cp {} release_output/ \;
           fi
           ls -lh release_output/
-          [ -n "$(ls -A release_output)" ] || { echo "::error::Сборка не дала ни одного файла"; exit 1; }
+          ls release_output/*.jar release_output/*.zip >/dev/null 2>&1 || { echo "::error::Сборка не дала ни одного файла"; exit 1; }
 
       - uses: actions/upload-artifact@v6
+        if: ${{ !cancelled() }}
         with:
           name: ${{ matrix.name }}
           path: release_output/*
-          if-no-files-found: error
+          if-no-files-found: ignore
           retention-days: 30
