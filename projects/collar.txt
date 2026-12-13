@@ -1985,7 +1985,7 @@ public final class LeashWorldRenderer {
     "tints": [
       {
         "type": "minecraft:dye",
-        "default": 10511680
+        "default": -6265536
       }
     ]
   }
