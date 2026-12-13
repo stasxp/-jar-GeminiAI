@@ -12,66 +12,6 @@ license="MIT"
 modId="test_bell"
 version="${file.jarVersion}"
 displayName="Watch Bell"
-description='''Watchdog Bell mod for NeoForge 26.3'''
-
-[[dependencies.test_bell]]
-    modId="neoforge"
-    type="required"
-    versionRange="[26.0,)"
-    ordering="NONE"
-    side="BOTH"
-
-[[dependencies.test_bell]]
-    modId="minecraft"
-    type="required"
-    versionRange="[26.3,26.4)"
-    ordering="NONE"
-    side="BOTH"
-=== FILE: src/main/java/com/stasxp/testbell/TestBellMod.java ===
-package com.stasxp.testbell;
-
-import com.stasxp.testbell.block.WatchBellBlock;
-import com.stasxp.testbell.block.WatchBellBlockEntity;
-import com.stasxp.testbell.network.NearestBellResponsePayload;
-import com.stasxp.testbell.network.QueryNearestBellPayload;
-import net.minecraft.core.registries.Registries;
-import net.minecraft.network.chat.Component;
-import net.minecraft.world.item.BlockItem;
-import net.minecraft.world.item.CreativeModeTabs;
-import net.minecraft.world.level.block.SoundType;
-import net.minecraft.world.level.block.entity.BlockEntityType;
-import net.minecraft.world.level.block.state.BlockBehaviour;
-import net.minecraft.world.level.material.MapColor;
-import net.neoforged.bus.api.IEventBus;
-import net.neoforged.fml.common.Mod;
-import net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent;
-import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
-import net.neoforged.neoforge.network.registration.PayloadRegistrar;
-import net.neoforged.neoforge.registries.DeferredBlock;
-import net.neoforged.neoforge.registries.DeferredHolder;
-import net.neoforged.neoforge.registries.DeferredItem;
-import net.neoforged.neoforge.registries.DeferredRegister;
-
-@Mod(TestBellMod.MOD_ID)
-public class TestBellMod {
-    public static final String MOD_ID = "test_bell";
-
-    public static final DeferredRegister.Blocks BLOCKS = DeferredRegister.createBlocks(MOD_ID);
-```text
-=== FILE: gradle.properties ===
-mod_id=test_bell
-maven_group=com.stasxp.testbell
-mod_version=1.0.0
-minecraft_version=26.3
-=== FILE: src/main/resources/META-INF/neoforge.mods.toml ===
-modLoader="javafml"
-loaderVersion="[1,)"
-license="MIT"
-
-[[mods]]
-modId="test_bell"
-version="${file.jarVersion}"
-displayName="Watch Bell"
 description='''Watchbell mod for NeoForge 26.3.'''
 
 [[dependencies.test_bell]]
@@ -448,7 +388,7 @@ public final class ModNetworking {
         context.enqueueWork(() -> {
             if (payload.found()) {
                 context.player().sendSystemMessage(
-                        Component.translatable("message.test_bell.nearest_bell_count", payload.count(), payload.distance())
+                        Component.translatable("message.test_bell.nearest_bell_count", payload.distance(), payload.count())
                 );
             } else {
                 context.player().sendSystemMessage(
