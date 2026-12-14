@@ -5,6 +5,7 @@ import os
 import re
 import struct
 import sys
+import urllib.request
 import zipfile
 from pathlib import Path
 
@@ -147,6 +148,128 @@ def old_format_errors(data_dir, base):
     return found
 
 
+COMMAND_VERSIONS = {121: "26.3", 129: "26.4"}  # формат датапака → версия с деревом команд
+ARG_WIDTH = {"minecraft:block_pos": 3, "minecraft:vec3": 3, "minecraft:vec2": 2,
+             "minecraft:rotation": 2, "minecraft:column_pos": 2}
+
+
+def tokenize(line):
+    """Делит команду по пробелам, не разрывая [..], {..} и строки в кавычках."""
+    tokens, current, depth, quote, escaped = [], "", 0, "", False
+    for ch in line:
+        if quote:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = ""
+        elif ch in "\"'":
+            quote = ch
+        elif ch in "[{(":
+            depth += 1
+        elif ch in "]})":
+            depth -= 1
+        elif ch == " " and depth == 0:
+            if current:
+                tokens.append(current)
+            current = ""
+            continue
+        current += ch
+    return tokens + [current] if current else tokens
+
+
+def parse_command(root, tokens):
+    """(подходит ли команда дереву, номер самого дальнего разобранного слова)."""
+    furthest, seen = 0, set()
+
+    def walk(node, i):
+        nonlocal furthest
+        furthest = max(furthest, i)
+        if i == len(tokens):
+            return bool(node.get("executable"))
+        if (id(node), i) in seen:
+            return False
+        seen.add((id(node), i))
+        for name, child in node.get("children", {}).items():
+            if child.get("type") == "literal":
+                if tokens[i] != name:
+                    continue
+                width = 1
+            else:
+                parser = child.get("parser", "")
+                width = ARG_WIDTH.get(parser, 1)
+                greedy = parser == "minecraft:message" or child.get("properties", {}).get("type") == "greedy"
+                if greedy:
+                    width = len(tokens) - i
+                if parser == "brigadier:integer" and not re.fullmatch(r"-?\d+", tokens[i]):
+                    continue
+                if parser in ("brigadier:float", "brigadier:double") and not re.fullmatch(r"-?(\d+\.?\d*|\.\d+)", tokens[i]):
+                    continue
+            if i + width > len(tokens):
+                continue
+            target = child
+            if child.get("redirect"):
+                target = root
+                for step in child["redirect"]:
+                    target = target["children"][step]
+            elif child.get("type") == "literal" and not child.get("children") and not child.get("executable"):
+                target = root  # "execute ... run", "return run"
+            if walk(target, i + width):
+                return True
+        return False
+
+    return walk(root, 0), furthest
+
+
+def check_functions(project, root):
+    for path in sorted((project / "data").glob("*/function/**/*.mcfunction")):
+        text = re.sub(r"\\\r?\n\s*", "", path.read_text(encoding="utf-8"))
+        for number, raw in enumerate(text.splitlines(), 1):
+            line = raw.strip()
+            if not line or line.startswith(("#", "$")):
+                continue
+            tokens = tokenize(line)
+            ok, at = parse_command(root, tokens)
+            where = f"{path.relative_to(project).as_posix()}:{number}"
+            if not ok:
+                bad = tokens[at] if at < len(tokens) else "(команда оборвана)"
+                error(f"{where}: команда не разбирается на слове «{bad}»: {line[:120]}")
+            for kind, ref in re.findall(r"\b(function|predicate) ([a-z0-9_.-]+:[a-z0-9_./-]+)", line):
+                ns, sub = split_id(ref)
+                ext = "mcfunction" if kind == "function" else "json"
+                if (project / "data" / ns).is_dir() and not (project / "data" / ns / kind / f"{sub}.{ext}").is_file():
+                    error(f"{where}: нет файла data/{ns}/{kind}/{sub}.{ext}")
+
+
+def check_commands(project, low):
+    if low not in COMMAND_VERSIONS:
+        return
+    url = (f"https://raw.githubusercontent.com/misode/mcmeta/{COMMAND_VERSIONS[low]}-summary/commands/data.json")
+    try:
+        with urllib.request.urlopen(url, timeout=30) as response:
+            root = json.load(response)
+    except Exception as exc:  # сеть недоступна: не валим сборку
+        print(f"::warning::Команды не проверены, дерево команд не скачалось: {exc}")
+        return
+    check_functions(project, root)
+
+
+def check_time_check(project, parsed):
+    """С 26.1 у minecraft:time_check обязательно поле clock."""
+    def walk(node):
+        if isinstance(node, dict):
+            if "time_check" in str(node.get("type", "")) and "clock" not in node:
+                return True
+            return any(walk(v) for v in node.values())
+        return isinstance(node, list) and any(walk(v) for v in node)
+
+    for path, data in parsed.items():
+        if path.suffix == ".json" and walk(data):
+            error(f'{path.relative_to(project).as_posix()}: в minecraft:time_check нужно поле '
+                  '"clock": "minecraft:overworld"')
+
+
 def main():
     project, output = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
     files = sorted(p for p in project.rglob("*") if p.is_file() and p.name not in SKIP
@@ -172,6 +295,8 @@ def main():
     pack = parsed.get(mcmeta, {})
     if (major(pack.get("pack", {}).get("min_format")) or 0) >= 121:  # 121 = датапак 26.3
         errors.extend(old_format_errors(project / "data", project))
+        check_time_check(project, parsed)
+        check_commands(project, major(pack["pack"]["min_format"]))
 
     if errors:
         for msg in errors:
