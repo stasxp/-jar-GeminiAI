@@ -726,17 +726,9 @@ public class WatchBellRenderer implements BlockEntityRenderer<WatchBellBlockEnti
   "pools": [
     {
       "rolls": 1,
-      "bonus_rolls": 0,
+      "condition": { "type": "minecraft:survives_explosion" },
       "entries": [
-        {
-          "type": "minecraft:item",
-          "name": "test_bell:watch_bell"
-        }
-      ],
-      "conditions": [
-        {
-          "condition": "minecraft:survives_explosion"
-        }
+        { "type": "minecraft:item", "name": "test_bell:watch_bell" }
       ]
     }
   ]
