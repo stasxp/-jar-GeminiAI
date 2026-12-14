@@ -245,6 +245,13 @@ def check_mod_resources(project, mc):
             for bad in res.glob(f"data/*/{old}"):
                 errors.append(f"{bad.relative_to(project)}: с 1.21 папка называется в единственном числе")
 
+    if mc >= (26, 3):
+        for path in sorted(res.glob("data/*/loot_table/**/*.json")):
+            if re.search(r'"(conditions|functions)"\s*:', path.read_text(encoding="utf-8")):
+                errors.append(f"{path.relative_to(project)}: старый формат таблицы добычи. В 26.3 вместо "
+                              '"conditions": [{"condition": id}] пиши "condition": {"type": id}, '
+                              'вместо "functions": [{"function": id}] пиши "modifier": [{"type": id}]')
+
     for path in sorted(res.glob("assets/*/items/**/*.json")):
         data = json.loads(path.read_text(encoding="utf-8"))
         where = path.relative_to(project)
