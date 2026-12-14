@@ -115,6 +115,19 @@ def check_assets(project, parsed):
                         error(f"{rel}: нет текстуры assets/{ns}/textures/{sub}.png")
 
 
+def check_loot_tables(project, parsed):
+    """С 26.3 (формат датапака 121) у таблиц добычи новые названия полей."""
+    pack = parsed.get(project / "pack.mcmeta", {}).get("pack", {})
+    if (major(pack.get("min_format")) or 0) < 121:
+        return
+    for path in parsed:
+        rel = path.relative_to(project).as_posix()
+        if re.match(r"data/[^/]+/loot_table/", rel) and re.search(r'"(conditions|functions)"\s*:',
+                                                                  path.read_text(encoding="utf-8")):
+            error(f'{rel}: старый формат таблицы добычи: в 26.3 поля называются "condition" и "modifier", '
+                  'а внутри них "type"')
+
+
 def main():
     project, output = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
     files = sorted(p for p in project.rglob("*") if p.is_file() and p.name not in SKIP
@@ -137,6 +150,7 @@ def main():
     elif not mcmeta.is_file():
         error("Нет pack.mcmeta в корне пака")
     check_assets(project, parsed)
+    check_loot_tables(project, parsed)
 
     if errors:
         for msg in errors:
