@@ -115,17 +115,36 @@ def check_assets(project, parsed):
                         error(f"{rel}: нет текстуры assets/{ns}/textures/{sub}.png")
 
 
-def check_loot_tables(project, parsed):
-    """С 26.3 (формат датапака 121) у таблиц добычи новые названия полей."""
-    pack = parsed.get(project / "pack.mcmeta", {}).get("pack", {})
-    if (major(pack.get("min_format")) or 0) < 121:
-        return
-    for path in parsed:
-        rel = path.relative_to(project).as_posix()
-        if re.match(r"data/[^/]+/loot_table/", rel) and re.search(r'"(conditions|functions)"\s*:',
-                                                                  path.read_text(encoding="utf-8")):
-            error(f'{rel}: старый формат таблицы добычи: в 26.3 поля называются "condition" и "modifier", '
-                  'а внутри них "type"')
+def old_format(folder, node):
+    """True, если в JSON остались названия полей до 26.3. folder: loot_table, predicate, advancement и т. п."""
+    if isinstance(node, list):
+        return any(old_format(folder, v) for v in node)
+    if not isinstance(node, dict):
+        return False
+    # было {"condition": "minecraft:x", ...}, стало {"type": "minecraft:x", ...}
+    if isinstance(node.get("condition"), str) and not {"type", "rolls", "entries", "effect"} & set(node):
+        return True
+    if folder == "loot_table" and ({"conditions", "functions"} & set(node) or isinstance(node.get("function"), str)):
+        return True
+    if folder == "item_modifier" and isinstance(node.get("function"), str):
+        return True
+    return any(old_format(folder, v) for v in node.values())
+
+
+def old_format_errors(data_dir, base):
+    """Список ошибок по всем JSON в data/, чей формат сменился в 26.3."""
+    found = []
+    for folder in ("loot_table", "predicate", "item_modifier", "advancement", "enchantment"):
+        for path in sorted(data_dir.glob(f"*/{folder}/**/*.json")):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except ValueError:
+                continue  # о невалидном JSON сообщает отдельная проверка
+            if old_format(folder, data):
+                found.append(f'{path.relative_to(base).as_posix()}: старый формат (до 26.3). У условий и функций '
+                             'вместо "condition"/"function": id пиши "type": id; в таблицах добычи '
+                             '"conditions" → "condition": {...}, "functions" → "modifier": [...]')
+    return found
 
 
 def main():
@@ -150,7 +169,9 @@ def main():
     elif not mcmeta.is_file():
         error("Нет pack.mcmeta в корне пака")
     check_assets(project, parsed)
-    check_loot_tables(project, parsed)
+    pack = parsed.get(mcmeta, {})
+    if (major(pack.get("pack", {}).get("min_format")) or 0) >= 121:  # 121 = датапак 26.3
+        errors.extend(old_format_errors(project / "data", project))
 
     if errors:
         for msg in errors:
