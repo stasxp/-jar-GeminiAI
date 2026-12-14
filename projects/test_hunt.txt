@@ -1,0 +1,277 @@
+=== FILE: pack.mcmeta ===
+{
+  "pack": {
+    "description": "Охота за сокровищами (test_hunt)",
+    "min_format": [121, 0],
+    "max_format": 121
+  }
+}
+=== FILE: data/minecraft/tags/function/load.json ===
+{
+  "values": [
+    "test_hunt:load"
+  ]
+}
+=== FILE: data/minecraft/tags/function/tick.json ===
+{
+  "values": [
+    "test_hunt:tick"
+  ]
+}
+=== FILE: data/minecraft/tags/enchantment/in_enchanting_table.json ===
+{
+  "replace": false,
+  "values": [
+    "test_hunt:night_prospector"
+  ]
+}
+=== FILE: data/test_hunt/function/load.mcfunction ===
+scoreboard objectives add test_hunt.finds dummy {text:"Найдено сокровищ",color:"gold"}
+scoreboard objectives setdisplay sidebar test_hunt.finds
+
+scoreboard objectives add test_hunt.mined_dirt minecraft.mined:minecraft.dirt
+scoreboard objectives add test_hunt.mined_grass minecraft.mined:minecraft.grass_block
+scoreboard objectives add test_hunt.mined_sand minecraft.mined:minecraft.sand
+scoreboard objectives add test_hunt.mined_red_sand minecraft.mined:minecraft.red_sand
+scoreboard objectives add test_hunt.mined_gravel minecraft.mined:minecraft.gravel
+scoreboard objectives add test_hunt.mined_clay minecraft.mined:minecraft.clay
+scoreboard objectives add test_hunt.mined_mud minecraft.mined:minecraft.mud
+scoreboard objectives add test_hunt.mined_soul_sand minecraft.mined:minecraft.soul_sand
+scoreboard objectives add test_hunt.mined_soul_soil minecraft.mined:minecraft.soul_soil
+scoreboard objectives add test_hunt.mined_podzol minecraft.mined:minecraft.podzol
+scoreboard objectives add test_hunt.mined_mycelium minecraft.mined:minecraft.mycelium
+scoreboard objectives add test_hunt.mined_coarse_dirt minecraft.mined:minecraft.coarse_dirt
+scoreboard objectives add test_hunt.mined_rooted_dirt minecraft.mined:minecraft.rooted_dirt
+
+tellraw @a [{text:"[Охота за сокровищами] ",color:"gold",bold:true},{text:"Датапак загружен! Используйте /function test_hunt:start для начала.",color:"yellow",bold:false}]
+=== FILE: data/test_hunt/function/tick.mcfunction ===
+execute as @a[scores={test_hunt.mined_dirt=1..}] at @s run function test_hunt:check_night_dig
+execute as @a[scores={test_hunt.mined_grass=1..}] at @s run function test_hunt:check_night_dig
+execute as @a[scores={test_hunt.mined_sand=1..}] at @s run function test_hunt:check_night_dig
+execute as @a[scores={test_hunt.mined_red_sand=1..}] at @s run function test_hunt:check_night_dig
+execute as @a[scores={test_hunt.mined_gravel=1..}] at @s run function test_hunt:check_night_dig
+execute as @a[scores={test_hunt.mined_clay=1..}] at @s run function test_hunt:check_night_dig
+execute as @a[scores={test_hunt.mined_mud=1..}] at @s run function test_hunt:check_night_dig
+execute as @a[scores={test_hunt.mined_soul_sand=1..}] at @s run function test_hunt:check_night_dig
+execute as @a[scores={test_hunt.mined_soul_soil=1..}] at @s run function test_hunt:check_night_dig
+execute as @a[scores={test_hunt.mined_podzol=1..}] at @s run function test_hunt:check_night_dig
+execute as @a[scores={test_hunt.mined_mycelium=1..}] at @s run function test_hunt:check_night_dig
+execute as @a[scores={test_hunt.mined_coarse_dirt=1..}] at @s run function test_hunt:check_night_dig
+execute as @a[scores={test_hunt.mined_rooted_dirt=1..}] at @s run function test_hunt:check_night_dig
+=== FILE: data/test_hunt/function/check_night_dig.mcfunction ===
+execute if predicate test_hunt:night_dig_nugget run summon minecraft:item ~ ~0.5 ~ {Item:{id:"minecraft:gold_nugget",count:1}}
+execute if predicate test_hunt:night_dig_nugget run playsound minecraft:entity.experience_orb.pickup master @s ~ ~ ~ 0.8 1.4
+execute if predicate test_hunt:night_dig_nugget run particle minecraft:crit ~ ~0.8 ~ 0.3 0.3 0.3 0.05 10
+
+scoreboard players set @s test_hunt.mined_dirt 0
+scoreboard players set @s test_hunt.mined_grass 0
+scoreboard players set @s test_hunt.mined_sand 0
+scoreboard players set @s test_hunt.mined_red_sand 0
+scoreboard players set @s test_hunt.mined_gravel 0
+scoreboard players set @s test_hunt.mined_clay 0
+scoreboard players set @s test_hunt.mined_mud 0
+scoreboard players set @s test_hunt.mined_soul_sand 0
+scoreboard players set @s test_hunt.mined_soul_soil 0
+scoreboard players set @s test_hunt.mined_podzol 0
+scoreboard players set @s test_hunt.mined_mycelium 0
+scoreboard players set @s test_hunt.mined_coarse_dirt 0
+scoreboard players set @s test_hunt.mined_rooted_dirt 0
+=== FILE: data/test_hunt/function/start.mcfunction ===
+give @s minecraft:compass[minecraft:custom_name={text:"Компас охотника за сокровищами",color:"gold",italic:false}] 1
+setblock ~2 ~ ~ minecraft:chest{LootTable:"test_hunt:chest/treasure"} replace
+playsound minecraft:block.chest.locked master @s ~ ~ ~ 1 1.2
+tellraw @s [{text:"[Охота за сокровищами] ",color:"gold",bold:true},{text:"Вы получили компас, а рядом появился сундук с сокровищами!",color:"green",bold:false}]
+=== FILE: data/test_hunt/function/emerald_found.mcfunction ===
+execute at @s run playsound minecraft:entity.player.levelup master @s ~ ~ ~ 1 1.2
+execute at @s run particle minecraft:happy_villager ~ ~1 ~ 0.5 0.5 0.5 0.1 25
+scoreboard players add @s test_hunt.finds 1
+tellraw @s [{text:"[Охота за сокровищами] ",color:"gold",bold:true},{text:"Вы нашли первый изумруд! +1 к счётчику находок.",color:"green",bold:false}]
+=== FILE: data/test_hunt/loot_table/chest/treasure.json ===
+{
+  "type": "minecraft:chest",
+  "pools": [
+    {
+      "rolls": {
+        "min": 3,
+        "max": 5
+      },
+      "entries": [
+        {
+          "type": "minecraft:item",
+          "name": "minecraft:emerald",
+          "weight": 5,
+          "modifier": [
+            {
+              "type": "minecraft:set_count",
+              "count": {
+                "min": 1,
+                "max": 3
+              }
+            }
+          ]
+        },
+        {
+          "type": "minecraft:item",
+          "name": "minecraft:gold_ingot",
+          "weight": 4,
+          "modifier": [
+            {
+              "type": "minecraft:set_count",
+              "count": {
+                "min": 2,
+                "max": 5
+              }
+            }
+          ]
+        },
+        {
+          "type": "minecraft:item",
+          "name": "minecraft:diamond",
+          "weight": 2
+        },
+        {
+          "type": "minecraft:item",
+          "name": "minecraft:iron_shovel",
+          "weight": 2,
+          "modifier": [
+            {
+              "type": "minecraft:set_enchantments",
+              "enchantments": {
+                "test_hunt:night_prospector": 1
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
+=== FILE: data/test_hunt/advancement/first_emerald.json ===
+{
+  "display": {
+    "icon": {
+      "id": "minecraft:emerald"
+    },
+    "title": {
+      "text": "Первый самоцвет"
+    },
+    "description": {
+      "text": "Подберите свой первый изумруд во время охоты за сокровищами"
+    },
+    "frame": "task",
+    "show_toast": true,
+    "announce_to_chat": true,
+    "hidden": false
+  },
+  "criteria": {
+    "get_emerald": {
+      "trigger": "minecraft:inventory_changed",
+      "conditions": {
+        "items": [
+          {
+            "items": [
+              "minecraft:emerald"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "rewards": {
+    "function": "test_hunt:emerald_found"
+  }
+}
+=== FILE: data/test_hunt/enchantment/night_prospector.json ===
+{
+  "description": {
+    "text": "Ночной старатель"
+  },
+  "supported_items": [
+    "minecraft:wooden_shovel",
+    "minecraft:stone_shovel",
+    "minecraft:iron_shovel",
+    "minecraft:golden_shovel",
+    "minecraft:diamond_shovel",
+    "minecraft:netherite_shovel"
+  ],
+  "weight": 5,
+  "max_level": 1,
+  "min_cost": {
+    "base": 15,
+    "per_level_above_first": 10
+  },
+  "max_cost": {
+    "base": 50,
+    "per_level_above_first": 10
+  },
+  "anvil_cost": 2,
+  "slots": [
+    "mainhand"
+  ],
+  "effects": {}
+}
+=== FILE: data/test_hunt/predicate/night_dig_nugget.json ===
+{
+  "type": "minecraft:all_of",
+  "terms": [
+    {
+      "type": "minecraft:time_check",
+      "value": {
+        "min": 13000,
+        "max": 23000
+      },
+      "period": 24000
+    },
+    {
+      "type": "minecraft:random_chance",
+      "chance": 0.25
+    },
+    {
+      "type": "minecraft:entity_properties",
+      "entity": "this",
+      "predicate": {
+        "equipment": {
+          "mainhand": {
+            "predicates": {
+              "minecraft:enchantments": [
+                {
+                  "enchantments": [
+                    "test_hunt:night_prospector"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  ]
+}
+=== FILE: data/test_hunt/recipe/treasure_map.json ===
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "misc",
+  "ingredients": [
+    "minecraft:paper",
+    "minecraft:emerald"
+  ],
+  "result": {
+    "id": "minecraft:filled_map",
+    "count": 1,
+    "components": {
+      "minecraft:custom_name": {
+        "text": "Карта сокровищ",
+        "color": "gold",
+        "italic": false
+      },
+      "minecraft:lore": [
+        {
+          "text": "Указывает путь к древним тайникам",
+          "color": "yellow",
+          "italic": false
+        }
+      ]
+    }
+  }
+}
+=== END ===
